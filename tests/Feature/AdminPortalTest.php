@@ -822,4 +822,132 @@ class AdminPortalTest extends TestCase
                 && (int) ($request['apply_vat'] ?? 0) === 1;
         });
     }
+
+    public function test_large_batch_reconciliation_handles_beyond_2000_logs_blank_cost_guard_and_chunk_endpoint(): void
+    {
+        $admin = Client::create([
+            'name' => 'Reconcile Admin',
+            'email' => 'reconcile-admin-bulk@example.com',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'status' => 'active',
+        ]);
+
+        $tier = PricingTier::create(['tier_name' => 'Basic Plan']);
+        $client = Client::create([
+            'name' => 'Bulk Scale Client',
+            'email' => 'bulk-scale@example.com',
+            'password' => Hash::make('Password123!'),
+            'ussd_code' => '*347*777#',
+            'token_balance' => 100000.00,
+            'status' => 'active',
+            'pricing_tier_id' => $tier->id,
+        ]);
+
+        // Bulk insert 2,150 logs so old unreconciled rows sit beyond the legacy 2000-row cap
+        $oldTs = now()->subDays(3);
+        $insertRows = [];
+        for ($i = 1; $i <= 2150; $i++) {
+            $insertRows[] = [
+                'client_id' => $client->id,
+                'phone_number' => '+234803000'.str_pad((string) $i, 4, '0', STR_PAD_LEFT),
+                'session_id' => "AT-OLD-BULK-{$i}",
+                'service_code' => '*347*777#',
+                'session_data' => 'Main Menu',
+                'cost' => 0,
+                'client_price' => 0,
+                'upstream_cost' => 0,
+                'hops' => 1,
+                'status' => 'Success',
+                'created_at' => $oldTs,
+                'logged_at' => $oldTs,
+            ];
+            if (count($insertRows) === 500) {
+                \Illuminate\Support\Facades\DB::table('ussd_logs')->insert($insertRows);
+                $insertRows = [];
+            }
+        }
+        if ($insertRows !== []) {
+            \Illuminate\Support\Facades\DB::table('ussd_logs')->insert($insertRows);
+        }
+
+        // Also seed an accidentally zero-stamped row (simulating earlier blank-Cost upload)
+        $zeroStamped = UssdLog::create([
+            'client_id' => $client->id,
+            'phone_number' => '+2348039990000',
+            'session_id' => 'AT-ZERO-STAMPED-1',
+            'service_code' => '*347*777#',
+            'network_name' => 'MTN Nigeria',
+            'cost' => 0,
+            'client_price' => 0,
+            'upstream_cost' => 0,
+            'hops' => 1,
+            'status' => 'Success',
+            'reconciled_at' => now(),
+            'created_at' => now(),
+        ]);
+
+        // 1) Uploading blank Cost CSV without use_estimated_cost does NOT stamp reconciled_at = now() at 0.00
+        $blankCsv = implode("\n", [
+            'Date,Session Id,Service Code,Phone Number,Network,Hops,Duration,Billed (NGN),Cost,Estimated AT Cost (NGN),Status',
+            $oldTs->format('Y-m-d H:i:s').',AT-OLD-BULK-1,*347*777#,+2348030000001,MTN Nigeria,1,5s,0.00,,7.50,Success',
+        ]);
+
+        $this->actingAs($admin)->post('/admin/logs/reconcile', [
+            'csv_text' => $blankCsv,
+            'action' => 'apply',
+        ])->assertSessionHas('status');
+
+        $oldRow1 = UssdLog::query()->where('session_id', 'AT-OLD-BULK-1')->firstOrFail();
+        $this->assertNull($oldRow1->reconciled_at);
+        $this->assertEquals(0.00, (float) $oldRow1->client_price);
+
+        // 2) Uploading same Filtered CSV WITH use_estimated_cost=1 & reprocess_zero=1 bills both AT-OLD-BULK-1 and AT-ZERO-STAMPED-1
+        $mixedBlankCsv = implode("\n", [
+            'Date,Session Id,Service Code,Phone Number,Network,Hops,Duration,Billed (NGN),Cost,Estimated AT Cost (NGN),Status',
+            $oldTs->format('Y-m-d H:i:s').',AT-OLD-BULK-1,*347*777#,+2348030000001,MTN Nigeria,1,5s,0.00,,7.50,Success',
+            now()->format('Y-m-d H:i:s').',AT-ZERO-STAMPED-1,*347*777#,+2348039990000,MTN Nigeria,1,5s,0.00,,7.50,Success',
+        ]);
+
+        $this->actingAs($admin)->postJson('/admin/logs/reconcile-batch', [
+            'csv_chunk' => $mixedBlankCsv,
+            'use_estimated_cost' => 1,
+            'reprocess_zero' => 1,
+            'finalize' => 1,
+            'total_created' => 0,
+            'total_updated' => 0,
+            'total_skipped' => 0,
+            'total_missing_cost' => 0,
+            'total_charged' => 0,
+        ])->assertOk()
+            ->assertJson([
+                'ok' => true,
+                'updated' => 2,
+                'created' => 0,
+            ]);
+
+        $oldRow1->refresh();
+        $zeroStamped->refresh();
+        $this->assertNotNull($oldRow1->reconciled_at);
+        $this->assertEquals(30.00, (float) $oldRow1->client_price);
+        $this->assertEquals(7.50, (float) $oldRow1->upstream_cost);
+        $this->assertEquals(30.00, (float) $zeroStamped->client_price);
+
+        // 3) Cost (NGN) header variant on row #2 (beyond 2000 oldest) updates without creating duplicates
+        $ngnHeaderCsv = implode("\n", [
+            'Date,SessionId,Service Code,Phone Number,Hops,Duration,Cost (NGN),Status',
+            $oldTs->format('Y-m-d H:i:s').',AT-OLD-BULK-2,*347*777#,+2348030000002,2,12s,NGN 7.5000,Success',
+        ]);
+
+        $this->actingAs($admin)->post('/admin/logs/reconcile', [
+            'csv_text' => $ngnHeaderCsv,
+            'action' => 'apply',
+        ])->assertSessionHas('status');
+
+        $this->assertSame(2151, UssdLog::query()->where('client_id', $client->id)->count());
+        $oldRow2 = UssdLog::query()->where('session_id', 'AT-OLD-BULK-2')->firstOrFail();
+        $this->assertNotNull($oldRow2->reconciled_at);
+        $this->assertEquals(30.00, (float) $oldRow2->client_price);
+        $this->assertDatabaseHas('admin_audit_logs', ['action' => 'ussd.reconcile_csv']);
+    }
 }

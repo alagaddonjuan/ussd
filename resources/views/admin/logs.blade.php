@@ -159,13 +159,14 @@
                         Export your USSD sessions CSV from the Africa's Talking dashboard (or copy-paste rows directly from the AT USSD Sessions table) to detect any missing sessions, ₦0.00 unbilled entries, or cost discrepancies and charge clients accurately.
                     </p>
 
-                    <form method="POST" action="{{ route('admin.logs.reconcile') }}" enctype="multipart/form-data" class="space-y-4">
+                    <form method="POST" action="{{ route('admin.logs.reconcile') }}" id="at-reconcile-form" enctype="multipart/form-data" class="space-y-4">
                         @csrf
                         <div class="grid grid-cols-12 gap-4">
                             <div class="col-span-12 md:col-span-4">
                                 <label for="csv_file" class="block text-xs font-semibold mb-1.5">Upload AT CSV Export (.csv / .txt)</label>
                                 <input type="file" name="csv_file" id="csv_file" accept=".csv,.txt"
                                     class="w-full rounded-2xl border border-n30 bg-n0 px-3 py-2 text-xs" />
+                                <p class="text-[11px] text-n100 mt-1">Large files (1,000–20,000+ rows) automatically process in safe background batches so Nginx never times out.</p>
                             </div>
                             <div class="col-span-12 md:col-span-8">
                                 <label for="csv_text" class="block text-xs font-semibold mb-1.5">Or Paste AT Session Rows (CSV or Tab-separated from AT Dashboard)</label>
@@ -173,6 +174,30 @@
                                     class="w-full rounded-2xl border border-n30 bg-n0 px-3 py-2 text-xs font-mono"
                                     placeholder="Date,Service Code,Phone Number,Hops,Duration,Cost,Status&#10;November 27, 2026 11:02 AM,*347*102#,+2348034202984,4,21s,NGN 15.0000,Success">{{ old('csv_text', $reconcilePreview['raw_csv'] ?? '') }}</textarea>
                             </div>
+                        </div>
+
+                        <div class="flex flex-wrap gap-4 text-xs">
+                            <label class="inline-flex items-center gap-2 cursor-pointer">
+                                <input type="checkbox" name="use_estimated_cost" id="rec-use-estimated" value="1"
+                                    @checked(old('use_estimated_cost', $reconcilePreview['use_estimated_cost'] ?? false)) />
+                                <span>Fill blank <code>Cost</code> cells using <strong>Estimated AT Rate</strong> (for Filtered Unreconciled CSV uploads)</span>
+                            </label>
+                            <label class="inline-flex items-center gap-2 cursor-pointer">
+                                <input type="checkbox" name="reprocess_zero" id="rec-reprocess-zero" value="1"
+                                    @checked(old('reprocess_zero', $reconcilePreview['reprocess_zero'] ?? false)) />
+                                <span>Allow re-billing sessions previously stamped reconciled at <strong>₦0.00</strong></span>
+                            </label>
+                        </div>
+
+                        <div id="at-reconcile-progress" class="hidden rounded-2xl border border-primary/30 bg-n0 p-4 space-y-2">
+                            <div class="flex items-center justify-between text-xs font-semibold">
+                                <span id="at-reconcile-progress-label" class="text-primary">Preparing bulk reconciliation...</span>
+                                <span id="at-reconcile-progress-pct" class="font-mono">0%</span>
+                            </div>
+                            <div class="h-2.5 w-full overflow-hidden rounded-full bg-primary/15">
+                                <div id="at-reconcile-progress-bar" class="h-full w-0 rounded-full bg-primary transition-all duration-200"></div>
+                            </div>
+                            <p id="at-reconcile-progress-stats" class="text-[11px] text-n100"></p>
                         </div>
 
                         <div class="flex flex-wrap gap-3">
@@ -192,6 +217,11 @@
 
                 @if (is_array($reconcilePreview))
                     @php $t = $reconcilePreview['totals']; @endphp
+                    @if (($t['missing_cost'] ?? 0) > 0)
+                        <div class="rounded-2xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-4 py-3 text-xs text-[#B45309] dark:text-[#FBBF24]">
+                            <strong>{{ number_format($t['missing_cost']) }} row(s) had a blank <code>Cost</code> column</strong> and will NOT be marked reconciled unless you fill in the AT <code>Cost</code> values or check <em>Fill blank Cost cells using Estimated AT Rate</em>.
+                        </div>
+                    @endif
                     <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3">
                         <div class="rounded-xl border border-n30 p-3">
                             <div class="text-[11px] text-n100">AT Rows Parsed</div>
@@ -222,7 +252,10 @@
                     @if (($t['missing_local'] + $t['mismatch']) > 0)
                         <form method="POST" action="{{ route('admin.logs.reconcile') }}" class="flex items-center justify-between rounded-2xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-4 py-3">
                             @csrf
-                            <input type="hidden" name="csv_text" value="{{ $reconcilePreview['raw_csv'] }}" />
+                            <input type="hidden" name="preview_token" value="{{ $reconcilePreview['preview_token'] ?? '' }}" />
+                            <input type="hidden" name="csv_text" value="{{ $reconcilePreview['raw_csv'] ?? '' }}" />
+                            <input type="hidden" name="use_estimated_cost" value="{{ !empty($reconcilePreview['use_estimated_cost']) ? 1 : 0 }}" />
+                            <input type="hidden" name="reprocess_zero" value="{{ !empty($reconcilePreview['reprocess_zero']) ? 1 : 0 }}" />
                             <input type="hidden" name="action" value="apply" />
                             <span class="text-xs font-semibold">
                                 Found {{ $t['missing_local'] }} missing session(s) and {{ $t['mismatch'] }} cost mismatch(es) totaling ₦{{ number_format($t['unbilled_delta'], 2) }} unbilled.
@@ -235,6 +268,12 @@
                                 Apply &amp; Charge All
                             </button>
                         </form>
+                    @endif
+
+                    @if (!empty($reconcilePreview['preview_capped']))
+                        <div class="text-xs text-n100">
+                            Showing first {{ count($reconcilePreview['items']) }} of {{ number_format($reconcilePreview['total_item_count']) }} parsed rows in preview table; all {{ number_format($reconcilePreview['total_item_count']) }} rows will be reconciled when applied.
+                        </div>
                     @endif
 
                     <div class="overflow-x-auto">
@@ -259,12 +298,14 @@
                                             'matched_ok' => 'bg-[#10B981]/15 text-[#10B981]',
                                             'mismatch' => 'bg-[#F59E0B]/15 text-[#F59E0B]',
                                             'missing_local' => 'bg-error/15 text-error',
+                                            'missing_cost' => 'bg-n30 text-n200',
                                             default => 'bg-secondary/15 text-secondary',
                                         };
                                         $stLabel = match ($item['state']) {
                                             'matched_ok' => 'Matched OK',
                                             'mismatch' => 'Mismatch / Unreconciled',
                                             'missing_local' => 'MISSING IN Q4I',
+                                            'missing_cost' => 'No Cost in CSV',
                                             default => 'Unknown Service Code',
                                         };
                                     @endphp
@@ -581,6 +622,145 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         } catch (e) {
             atBalanceText.textContent = 'AT wallet check failed.';
+        }
+    });
+
+    // Chunked bulk CSV reconciliation so 5,000-20,000+ row exports never hit Nginx 504 timeout
+    const atReconcileForm = document.getElementById('at-reconcile-form');
+    const csvFileInput = document.getElementById('csv_file');
+    const csvTextArea = document.getElementById('csv_text');
+    const recProgressBox = document.getElementById('at-reconcile-progress');
+    const recProgressBar = document.getElementById('at-reconcile-progress-bar');
+    const recProgressLabel = document.getElementById('at-reconcile-progress-label');
+    const recProgressPct = document.getElementById('at-reconcile-progress-pct');
+    const recProgressStats = document.getElementById('at-reconcile-progress-stats');
+
+    function splitCsvRecords(raw) {
+        const records = [];
+        let current = '';
+        let inQuotes = false;
+        for (let i = 0; i < raw.length; i++) {
+            const ch = raw[i];
+            if (ch === '"') {
+                if (inQuotes && raw[i + 1] === '"') {
+                    current += '""';
+                    i++;
+                } else {
+                    inQuotes = !inQuotes;
+                    current += ch;
+                }
+            } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+                if (ch === '\r' && raw[i + 1] === '\n') i++;
+                if (current.trim() !== '') records.push(current);
+                current = '';
+            } else {
+                current += ch;
+            }
+        }
+        if (current.trim() !== '') records.push(current);
+        return records;
+    }
+
+    atReconcileForm && atReconcileForm.addEventListener('q4:confirmed', async (e) => {
+        const submitter = e.detail && e.detail.submitter;
+        if (!submitter || submitter.value !== 'apply') return;
+
+        const hasFile = csvFileInput && csvFileInput.files && csvFileInput.files.length > 0;
+        let raw = '';
+        if (hasFile) {
+            e.preventDefault();
+            raw = await csvFileInput.files[0].text();
+        } else {
+            raw = csvTextArea ? csvTextArea.value : '';
+        }
+
+        const records = splitCsvRecords(raw);
+        if (!hasFile && records.length <= 350) {
+            return; // Small paste handled directly by standard form submit
+        }
+
+        if (hasFile === false) {
+            e.preventDefault();
+        }
+
+        if (records.length === 0) return;
+
+        const firstLower = records[0].toLowerCase();
+        const hasHeader = firstLower.includes('phone') || firstLower.includes('session') || firstLower.includes('service') || firstLower.includes('cost');
+        const headerLine = hasHeader ? records[0] : null;
+        const dataLines = hasHeader ? records.slice(1) : records;
+        if (dataLines.length === 0) return;
+
+        const chunkSize = 500;
+        const totalChunks = Math.ceil(dataLines.length / chunkSize);
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const useEst = document.getElementById('rec-use-estimated')?.checked ? '1' : '0';
+        const reprocessZero = document.getElementById('rec-reprocess-zero')?.checked ? '1' : '0';
+
+        atReconcileForm.querySelectorAll('button').forEach((b) => { b.disabled = true; b.classList.add('opacity-50'); });
+        recProgressBox && recProgressBox.classList.remove('hidden');
+
+        let totCreated = 0, totUpdated = 0, totSkipped = 0, totMissingCost = 0, totCharged = 0;
+
+        try {
+            for (let idx = 0; idx < totalChunks; idx++) {
+                const slice = dataLines.slice(idx * chunkSize, (idx + 1) * chunkSize);
+                const chunkText = (headerLine ? [headerLine] : []).concat(slice).join('\n');
+                const isLast = idx === totalChunks - 1;
+
+                if (recProgressLabel) {
+                    recProgressLabel.textContent = `Reconciling batch ${idx + 1} of ${totalChunks} (${Math.min((idx + 1) * chunkSize, dataLines.length).toLocaleString()} / ${dataLines.length.toLocaleString()} rows)...`;
+                }
+
+                const formBody = new URLSearchParams({
+                    csv_chunk: chunkText,
+                    use_estimated_cost: useEst,
+                    reprocess_zero: reprocessZero,
+                    finalize: isLast ? '1' : '0',
+                    total_created: String(totCreated),
+                    total_updated: String(totUpdated),
+                    total_skipped: String(totSkipped),
+                    total_missing_cost: String(totMissingCost),
+                    total_charged: String(totCharged),
+                });
+
+                const res = await fetch(@json(route('admin.logs.reconcile-batch')), {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                        'X-CSRF-TOKEN': csrfToken,
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                    credentials: 'same-origin',
+                    body: formBody.toString(),
+                });
+
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const payload = await res.json();
+
+                totCreated += Number(payload.created || 0);
+                totUpdated += Number(payload.updated || 0);
+                totSkipped += Number(payload.skipped || 0);
+                totMissingCost += Number(payload.missing_cost || 0);
+                totCharged += Number(payload.total_delta_charged || 0);
+
+                const pct = Math.round(((idx + 1) / totalChunks) * 100);
+                if (recProgressBar) recProgressBar.style.width = `${pct}%`;
+                if (recProgressPct) recProgressPct.textContent = `${pct}%`;
+                if (recProgressStats) {
+                    recProgressStats.textContent = `Created: ${totCreated} · Reconciled: ${totUpdated} · Skipped: ${totSkipped} · No Cost: ${totMissingCost} · Net Billed: ₦${totCharged.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                }
+            }
+
+            window.location.href = @json(route('admin.logs', ['tab' => 'ussd']));
+        } catch (err) {
+            if (recProgressLabel) {
+                recProgressLabel.textContent = `Reconciliation paused on error (${err.message}). Reconciled ${totUpdated + totCreated} rows so far.`;
+                recProgressLabel.classList.remove('text-primary');
+                recProgressLabel.classList.add('text-error');
+            }
+            atReconcileForm.querySelectorAll('button').forEach((b) => { b.disabled = false; b.classList.remove('opacity-50'); });
         }
     });
 });

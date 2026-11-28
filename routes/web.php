@@ -142,6 +142,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
         Route::get('/logs/at-balance', [AdminController::class, 'atBalance'])->name('logs.at-balance');
         Route::get('/logs/{ussdLog}/details', [AdminController::class, 'ussdLogDetails'])->name('logs.details');
         Route::post('/logs/reconcile', [AdminController::class, 'reconcileAtCsv'])->name('logs.reconcile');
+        Route::post('/logs/reconcile-batch', [AdminController::class, 'reconcileAtCsvBatch'])->name('logs.reconcile-batch');
         Route::post('/logs/{ussdLog}/reconcile', [AdminController::class, 'reconcileSingleUssdLog'])->name('logs.reconcile-single');
         Route::post('/webhooks/{webhookLog}/replay', [AdminController::class, 'replayWebhook'])->name('webhooks.replay');
         Route::get('/reports/{type}', [AdminController::class, 'exportCsv'])->name('reports.export');

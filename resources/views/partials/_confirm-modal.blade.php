@@ -130,6 +130,15 @@
         const formToSubmit = pendingForm;
         const submitterToUse = pendingSubmitter;
         closeConfirmModal();
+
+        const confirmedEvent = new CustomEvent('q4:confirmed', {
+            cancelable: true,
+            detail: { submitter: submitterToUse },
+        });
+        if (!formToSubmit.dispatchEvent(confirmedEvent)) {
+            return;
+        }
+
         formToSubmit.dataset.q4Confirmed = '1';
         if (submitterToUse && typeof formToSubmit.requestSubmit === 'function') {
             formToSubmit.requestSubmit(submitterToUse);

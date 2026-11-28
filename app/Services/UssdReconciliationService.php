@@ -70,13 +70,15 @@ class UssdReconciliationService
             $rawHops = $this->col($cols, $headerMap['hops'] ?? null);
             $rawDuration = $this->col($cols, $headerMap['duration'] ?? null);
             $rawCost = $this->col($cols, $headerMap['cost'] ?? null);
+            $rawEstCost = $this->col($cols, $headerMap['estimated_cost'] ?? null);
             $status = $this->col($cols, $headerMap['status'] ?? null);
             $sessionId = $this->col($cols, $headerMap['session_id'] ?? null);
             $network = $this->col($cols, $headerMap['network'] ?? null);
             $errorMsg = $this->col($cols, $headerMap['error'] ?? null);
 
             $atCost = $this->engine->parseAtCost($rawCost);
-            if ($phone === '' && $serviceCode === '' && $atCost === null) {
+            $estCost = $this->engine->parseAtCost($rawEstCost);
+            if ($phone === '' && $serviceCode === '' && $sessionId === '' && $atCost === null) {
                 continue;
             }
 
@@ -90,7 +92,9 @@ class UssdReconciliationService
                 'hops' => is_numeric($rawHops) ? max(1, (int) $rawHops) : 1,
                 'duration_ms' => $this->parseDurationMs($rawDuration),
                 'raw_cost' => $rawCost,
+                'has_cost' => $atCost !== null,
                 'at_cost' => $atCost ?? 0.0,
+                'estimated_cost' => $estCost,
                 'status' => $status !== '' ? $status : 'Success',
                 'session_id' => $sessionId,
                 'network' => $network,
@@ -102,26 +106,27 @@ class UssdReconciliationService
     }
 
     /**
-     * Compare parsed Africa's Talking rows against local ussd_logs.
+     * Compare parsed Africa's Talking rows against local ussd_logs using indexed batch lookups.
      *
      * @param  array<int, array<string, mixed>>  $parsedRows
+     * @param  array{use_estimated_cost?: bool, reprocess_zero?: bool}  $options
      * @return array<string, mixed>
      */
-    public function analyze(array $parsedRows): array
+    public function analyze(array $parsedRows, array $options = []): array
     {
-        $clientsByCode = Client::query()
-            ->with('pricingTier')
-            ->whereNotNull('ussd_code')
-            ->where('ussd_code', '!=', '')
-            ->get()
-            ->keyBy(fn (Client $c) => trim((string) $c->ussd_code));
+        $useEstimatedCost = (bool) ($options['use_estimated_cost'] ?? false);
+        $reprocessZero = (bool) ($options['reprocess_zero'] ?? false);
 
-        $candidateLogs = UssdLog::query()
-            ->with('client')
-            ->orderByDesc('id')
-            ->limit(2000)
+        $allClients = Client::query()
+            ->with('pricingTier')
             ->get();
 
+        $clientsById = $allClients->keyBy('id');
+        $clientsByCode = $allClients
+            ->filter(fn (Client $c) => trim((string) $c->ussd_code) !== '')
+            ->keyBy(fn (Client $c) => trim((string) $c->ussd_code));
+
+        $lookup = $this->preloadCandidateLookup($parsedRows, $clientsByCode);
         $usedLogIds = [];
         $items = [];
 
@@ -135,42 +140,82 @@ class UssdReconciliationService
             'matched_ok' => 0,
             'mismatch' => 0,
             'missing_local' => 0,
+            'missing_cost' => 0,
             'unknown_client' => 0,
         ];
 
         foreach ($parsedRows as $idx => $row) {
+            $matched = $this->findMatchingLocalLogIndexed($row, $clientsByCode, $lookup, $usedLogIds);
+
             $client = $clientsByCode->get(trim((string) $row['service_code']));
-            $atCost = round((float) $row['at_cost'], 4);
-            $expectedCharge = $client ? round($atCost * $client->getUssdCostMultiplier(), 2) : 0.0;
+            if (! $client && $matched) {
+                $client = $clientsById->get((int) $matched->client_id);
+            }
 
-            $totals['at_cost'] += $atCost;
-            $totals['expected_billed'] += $expectedCharge;
+            $hasCost = (bool) ($row['has_cost'] ?? ($row['raw_cost'] ?? '') !== '');
+            $effectiveAtCost = round((float) ($row['at_cost'] ?? 0), 4);
+            $usedEstimated = false;
 
-            $matched = $this->findMatchingLocalLog($row, $client, $candidateLogs, $usedLogIds);
+            if ((! $hasCost || ($useEstimatedCost && $reprocessZero && $effectiveAtCost <= 0)) && $useEstimatedCost) {
+                $fallbackEst = $row['estimated_cost'] ?? null;
+                $effectiveAtCost = round(
+                    $fallbackEst !== null && (float) $fallbackEst > 0
+                        ? (float) $fallbackEst
+                        : $this->engine->estimateAtUpstreamCost('', (string) ($row['network'] ?: $row['phone_number'])),
+                    4
+                );
+                $hasCost = true;
+                $usedEstimated = true;
+            }
 
-            if (! $client) {
+            $effectiveRow = $row;
+            $effectiveRow['at_cost'] = $effectiveAtCost;
+            $effectiveRow['has_cost'] = $hasCost;
+            $effectiveRow['used_estimated'] = $usedEstimated;
+
+            if (! $hasCost) {
+                $state = 'missing_cost';
+                $totals['missing_cost']++;
+                $localUpstream = $matched ? round((float) ($matched->upstream_cost ?? 0), 4) : 0.0;
+                $localBilled = $matched ? $matched->effectiveBilled() : 0.0;
+                $expectedCharge = 0.0;
+                $delta = 0.0;
+                if ($matched) {
+                    $usedLogIds[$matched->id] = true;
+                }
+            } elseif (! $client) {
                 $state = 'unknown_client';
                 $totals['unknown_client']++;
                 $localUpstream = 0.0;
                 $localBilled = 0.0;
+                $expectedCharge = 0.0;
                 $delta = 0.0;
+                $totals['at_cost'] += $effectiveAtCost;
             } elseif (! $matched) {
                 $state = 'missing_local';
                 $totals['missing_local']++;
+                $expectedCharge = round($effectiveAtCost * $client->getUssdCostMultiplier(), 2);
                 $localUpstream = 0.0;
                 $localBilled = 0.0;
                 $delta = $expectedCharge;
+                $totals['at_cost'] += $effectiveAtCost;
+                $totals['expected_billed'] += $expectedCharge;
             } else {
                 $usedLogIds[$matched->id] = true;
+                $expectedCharge = round($effectiveAtCost * $client->getUssdCostMultiplier(), 2);
                 $localUpstream = round((float) ($matched->upstream_cost ?? 0), 4);
                 $localBilled = $matched->effectiveBilled();
                 $delta = round($expectedCharge - $localBilled, 2);
 
-                $upstreamMismatch = abs($localUpstream - $atCost) > 0.01;
+                $totals['at_cost'] += $effectiveAtCost;
+                $totals['expected_billed'] += $expectedCharge;
+
+                $upstreamMismatch = abs($localUpstream - $effectiveAtCost) > 0.01;
                 $billedMismatch = abs($delta) > 0.01;
                 $unreconciled = ! $matched->isReconciled();
+                $zeroReprocess = $reprocessZero && $localUpstream <= 0 && $localBilled <= 0 && $effectiveAtCost > 0;
 
-                if ($upstreamMismatch || $billedMismatch || $unreconciled) {
+                if ($upstreamMismatch || $billedMismatch || $unreconciled || $zeroReprocess) {
                     $state = 'mismatch';
                     $totals['mismatch']++;
                 } else {
@@ -185,7 +230,7 @@ class UssdReconciliationService
 
             $items[] = [
                 'index' => $idx,
-                'at' => $row,
+                'at' => $effectiveRow,
                 'client' => $client,
                 'log' => $matched,
                 'state' => $state,
@@ -209,100 +254,127 @@ class UssdReconciliationService
     }
 
     /**
-     * Backfill missing sessions and reconcile cost/status mismatches against AT records.
+     * Backfill missing sessions and reconcile cost/status mismatches against AT records in batched transactions.
      *
      * @param  array<int, array<string, mixed>>  $parsedRows
-     * @return array{created: int, updated: int, skipped: int, total_delta_charged: float, total_at_cost: float}
+     * @param  array{use_estimated_cost?: bool, reprocess_zero?: bool}  $options
+     * @return array{created: int, updated: int, skipped: int, missing_cost: int, total_delta_charged: float, total_at_cost: float}
      */
-    public function apply(array $parsedRows): array
+    public function apply(array $parsedRows, array $options = []): array
     {
-        $analysis = $this->analyze($parsedRows);
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(300);
+        }
+        DB::disableQueryLog();
+
+        $analysis = $this->analyze($parsedRows, $options);
         $created = 0;
         $updated = 0;
         $skipped = 0;
+        $missingCost = (int) ($analysis['totals']['missing_cost'] ?? 0);
         $totalDeltaCharged = 0.0;
         $totalAtCost = 0.0;
 
+        $actionable = [];
         foreach ($analysis['items'] as $item) {
             $state = $item['state'];
-            /** @var Client|null $client */
-            $client = $item['client'];
-            /** @var UssdLog|null $log */
-            $log = $item['log'];
-            $at = $item['at'];
-
-            if (! $client || $state === 'matched_ok' || $state === 'unknown_client') {
+            if (! $item['client'] || $state === 'matched_ok' || $state === 'unknown_client' || $state === 'missing_cost') {
                 $skipped++;
 
                 continue;
             }
+            $actionable[] = $item;
+        }
 
-            $atCost = round((float) $at['at_cost'], 4);
-            $expectedCharge = round((float) $item['expected_billed'], 2);
-            $totalAtCost += $atCost;
-
+        foreach (array_chunk($actionable, 400) as $chunk) {
             DB::transaction(function () use (
-                $state,
-                $client,
-                $log,
-                $at,
-                $atCost,
-                $expectedCharge,
+                $chunk,
                 &$created,
                 &$updated,
                 &$skipped,
-                &$totalDeltaCharged
+                &$totalDeltaCharged,
+                &$totalAtCost
             ): void {
-                $lockedClient = Client::query()->whereKey($client->id)->lockForUpdate()->first();
-                if (! $lockedClient) {
-                    $skipped++;
+                $syntheticIds = [];
+                $missingRows = [];
+                $updateItems = [];
 
-                    return;
+                foreach ($chunk as $item) {
+                    if ($item['state'] === 'missing_local') {
+                        $at = $item['at'];
+                        $client = $item['client'];
+                        $atCost = round((float) $at['at_cost'], 4);
+                        $sid = trim((string) ($at['session_id'] ?? ''));
+                        if ($sid === '') {
+                            $fingerprint = implode('|', [
+                                $client->id,
+                                $at['service_code'],
+                                $at['phone_key'],
+                                $at['raw_date'],
+                                $at['hops'],
+                                (string) ($at['duration_ms'] ?? ''),
+                                (string) $atCost,
+                                (string) $at['row_num'],
+                            ]);
+                            $sid = 'AT-CSV-'.substr(md5($fingerprint), 0, 20);
+                        }
+                        $item['_synthetic_sid'] = $sid;
+                        $syntheticIds[] = $sid;
+                        $missingRows[] = $item;
+                    } elseif ($item['log']) {
+                        $updateItems[] = $item;
+                    }
                 }
 
-                if ($state === 'missing_local') {
-                    $syntheticSessionId = trim((string) ($at['session_id'] ?? ''));
-                    if ($syntheticSessionId === '') {
-                        $fingerprint = implode('|', [
-                            $lockedClient->id,
-                            $at['service_code'],
-                            $at['phone_key'],
-                            $at['raw_date'],
-                            $at['hops'],
-                            (string) ($at['duration_ms'] ?? ''),
-                            (string) $atCost,
-                            (string) $at['row_num'],
-                        ]);
-                        $syntheticSessionId = 'AT-CSV-'.substr(md5($fingerprint), 0, 20);
+                $existingSynthetic = [];
+                if ($syntheticIds !== []) {
+                    foreach (array_chunk(array_values(array_unique($syntheticIds)), 400) as $sidChunk) {
+                        $found = UssdLog::query()
+                            ->whereIn('session_id', $sidChunk)
+                            ->get(['client_id', 'session_id']);
+                        foreach ($found as $f) {
+                            $existingSynthetic[((int) $f->client_id).'|'.trim((string) $f->session_id)] = true;
+                        }
                     }
+                }
 
-                    $alreadyImported = UssdLog::query()
-                        ->where('client_id', $lockedClient->id)
-                        ->where('session_id', $syntheticSessionId)
-                        ->exists();
+                $clientDeltas = [];
+                $toInsert = [];
+                $now = now();
 
-                    if ($alreadyImported) {
+                foreach ($missingRows as $item) {
+                    $client = $item['client'];
+                    $at = $item['at'];
+                    $sid = $item['_synthetic_sid'];
+                    $key = ((int) $client->id).'|'.$sid;
+
+                    if (isset($existingSynthetic[$key])) {
                         $skipped++;
 
-                        return;
+                        continue;
                     }
+                    $existingSynthetic[$key] = true;
+
+                    $atCost = round((float) $at['at_cost'], 4);
+                    $expectedCharge = round((float) $item['expected_billed'], 2);
+                    $totalAtCost += $atCost;
 
                     if ($expectedCharge > 0) {
-                        $lockedClient->decrement('token_balance', $expectedCharge);
+                        $clientDeltas[$client->id] = ($clientDeltas[$client->id] ?? 0.0) + $expectedCharge;
                         $totalDeltaCharged += $expectedCharge;
                     }
 
                     $networkName = $at['network'] !== ''
                         ? $at['network']
                         : $this->engine->resolveNetworkName('', (string) $at['phone_number']);
-                    $createdAt = $at['timestamp'] ?? now();
+                    $createdAt = $at['timestamp'] ?? $now;
 
-                    UssdLog::create([
-                        'client_id' => $lockedClient->id,
+                    $toInsert[] = [
+                        'client_id' => $client->id,
                         'phone_number' => $at['phone_number'],
-                        'session_id' => $syntheticSessionId,
-                        'service_code' => $at['service_code'] ?: (string) $lockedClient->ussd_code,
-                        'session_data' => 'Verified via AT CSV',
+                        'session_id' => $sid,
+                        'service_code' => $at['service_code'] ?: (string) $client->ussd_code,
+                        'session_data' => ($at['used_estimated'] ?? false) ? 'Verified via AT CSV (Estimated)' : 'Verified via AT CSV',
                         'cost' => $expectedCharge,
                         'client_price' => $expectedCharge,
                         'upstream_cost' => $atCost,
@@ -313,45 +385,90 @@ class UssdReconciliationService
                         'gateway_error' => $at['error_message'] !== '' ? $at['error_message'] : null,
                         'created_at' => $createdAt,
                         'logged_at' => $createdAt,
-                        'reconciled_at' => now(),
-                    ]);
+                        'reconciled_at' => $now,
+                    ];
 
                     $created++;
-
-                    return;
                 }
 
-                if ($log) {
-                    $lockedLog = UssdLog::query()->whereKey($log->id)->lockForUpdate()->first();
-                    if (! $lockedLog) {
-                        $skipped++;
+                foreach (array_chunk($toInsert, 200) as $insertBatch) {
+                    DB::table('ussd_logs')->insert($insertBatch);
+                }
 
-                        return;
+                if ($updateItems !== []) {
+                    $updateIds = array_values(array_unique(array_map(fn ($it) => (int) $it['log']->id, $updateItems)));
+                    $lockedMap = UssdLog::query()
+                        ->whereIn('id', $updateIds)
+                        ->get(['id', 'client_id', 'session_id', 'cost', 'client_price', 'upstream_cost', 'duration_ms', 'hops', 'status', 'gateway_error'])
+                        ->keyBy('id');
+
+                    foreach ($updateItems as $item) {
+                        $lockedLog = $lockedMap->get((int) $item['log']->id);
+                        if (! $lockedLog) {
+                            $skipped++;
+
+                            continue;
+                        }
+
+                        $client = $item['client'];
+                        $at = $item['at'];
+                        $atCost = round((float) $at['at_cost'], 4);
+                        $expectedCharge = round((float) $item['expected_billed'], 2);
+                        $totalAtCost += $atCost;
+
+                        $alreadyBilled = $lockedLog->effectiveBilled();
+                        $delta = round($expectedCharge - $alreadyBilled, 2);
+
+                        if ($delta > 0) {
+                            $clientDeltas[$client->id] = ($clientDeltas[$client->id] ?? 0.0) + $delta;
+                            $totalDeltaCharged += $delta;
+                        } elseif ($delta < 0 && $alreadyBilled > 0) {
+                            $clientDeltas[$client->id] = ($clientDeltas[$client->id] ?? 0.0) + $delta;
+                            $totalDeltaCharged += $delta;
+                        }
+
+                        UssdLog::query()->whereKey($lockedLog->id)->update([
+                            'cost' => $expectedCharge,
+                            'client_price' => $expectedCharge,
+                            'upstream_cost' => $atCost,
+                            'duration_ms' => $at['duration_ms'] ?? $lockedLog->duration_ms,
+                            'hops' => max((int) $at['hops'], (int) ($lockedLog->hops ?? 1)),
+                            'status' => $at['status'] ?: $lockedLog->status,
+                            'gateway_error' => $at['error_message'] !== '' ? $at['error_message'] : $lockedLog->gateway_error,
+                            'reconciled_at' => $now,
+                        ]);
+
+                        // Clean any leftover unbilled 0-cost duplicate row for the same (client_id, session_id)
+                        $sid = trim((string) ($lockedLog->session_id ?? ''));
+                        if ($sid !== '') {
+                            UssdLog::query()
+                                ->where('client_id', $lockedLog->client_id)
+                                ->where('session_id', $sid)
+                                ->where('id', '!=', $lockedLog->id)
+                                ->whereNull('reconciled_at')
+                                ->whereRaw('COALESCE(upstream_cost, 0) <= 0')
+                                ->whereRaw('COALESCE(client_price, cost, 0) <= 0')
+                                ->delete();
+                        }
+
+                        $updated++;
                     }
+                }
 
-                    $alreadyBilled = $lockedLog->effectiveBilled();
-                    $delta = round($expectedCharge - $alreadyBilled, 2);
-
-                    if ($delta > 0) {
-                        $lockedClient->decrement('token_balance', $delta);
-                        $totalDeltaCharged += $delta;
-                    } elseif ($delta < 0 && $alreadyBilled > 0) {
-                        $lockedClient->increment('token_balance', abs($delta));
-                        $totalDeltaCharged += $delta;
+                foreach ($clientDeltas as $clientId => $netDelta) {
+                    $netDelta = round((float) $netDelta, 2);
+                    if (abs($netDelta) < 0.01) {
+                        continue;
                     }
-
-                    $lockedLog->update([
-                        'cost' => $expectedCharge,
-                        'client_price' => $expectedCharge,
-                        'upstream_cost' => $atCost,
-                        'duration_ms' => $at['duration_ms'] ?? $lockedLog->duration_ms,
-                        'hops' => max((int) $at['hops'], (int) ($lockedLog->hops ?? 1)),
-                        'status' => $at['status'] ?: $lockedLog->status,
-                        'gateway_error' => $at['error_message'] !== '' ? $at['error_message'] : $lockedLog->gateway_error,
-                        'reconciled_at' => now(),
-                    ]);
-
-                    $updated++;
+                    $lockedClient = Client::query()->whereKey($clientId)->lockForUpdate()->first();
+                    if (! $lockedClient) {
+                        continue;
+                    }
+                    if ($netDelta > 0) {
+                        $lockedClient->decrement('token_balance', $netDelta);
+                    } else {
+                        $lockedClient->increment('token_balance', abs($netDelta));
+                    }
                 }
             });
         }
@@ -360,6 +477,7 @@ class UssdReconciliationService
             'created' => $created,
             'updated' => $updated,
             'skipped' => $skipped,
+            'missing_cost' => $missingCost,
             'total_delta_charged' => round($totalDeltaCharged, 2),
             'total_at_cost' => round($totalAtCost, 2),
         ];
@@ -404,6 +522,19 @@ class UssdReconciliationService
                 'reconciled_at' => now(),
             ]);
 
+            // Remove any leftover unbilled duplicate rows sharing the same session_id
+            $sid = trim((string) ($lockedLog->session_id ?? ''));
+            if ($sid !== '') {
+                UssdLog::query()
+                    ->where('client_id', $lockedLog->client_id)
+                    ->where('session_id', $sid)
+                    ->where('id', '!=', $lockedLog->id)
+                    ->whereNull('reconciled_at')
+                    ->whereRaw('COALESCE(upstream_cost, 0) <= 0')
+                    ->whereRaw('COALESCE(client_price, cost, 0) <= 0')
+                    ->delete();
+            }
+
             $result = [
                 'client_charge' => $clientCharge,
                 'delta' => $delta,
@@ -415,21 +546,108 @@ class UssdReconciliationService
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<int, UssdLog>  $candidates
+     * Preload candidate UssdLogs via O(1) indexed hash maps across the entire table (no limit(2000) blindness).
+     *
+     * @param  array<int, array<string, mixed>>  $parsedRows
+     * @param  \Illuminate\Support\Collection<string, Client>  $clientsByCode
+     * @return array{by_session: array<string, UssdLog>, by_client_phone: array<string, array<int, UssdLog>>}
+     */
+    protected function preloadCandidateLookup(array $parsedRows, $clientsByCode): array
+    {
+        $cols = [
+            'id', 'client_id', 'phone_number', 'session_id', 'service_code',
+            'cost', 'client_price', 'upstream_cost', 'hops', 'duration_ms',
+            'network_name', 'status', 'gateway_error', 'reconciled_at', 'created_at',
+        ];
+
+        $bySession = [];
+        $sessionIds = [];
+        $needFallbackClientIds = [];
+        $minTs = null;
+        $maxTs = null;
+
+        foreach ($parsedRows as $row) {
+            $sid = trim((string) ($row['session_id'] ?? ''));
+            if ($sid !== '') {
+                $sessionIds[$sid] = $sid;
+            }
+        }
+
+        foreach (array_chunk(array_values($sessionIds), 500) as $sidChunk) {
+            $logs = UssdLog::query()
+                ->whereIn('session_id', $sidChunk)
+                ->orderByDesc('upstream_cost')
+                ->orderBy('id')
+                ->get($cols);
+
+            foreach ($logs as $log) {
+                $k = trim((string) $log->session_id);
+                if ($k !== '' && ! isset($bySession[$k])) {
+                    $bySession[$k] = $log;
+                }
+            }
+        }
+
+        foreach ($parsedRows as $row) {
+            $sid = trim((string) ($row['session_id'] ?? ''));
+            if ($sid !== '' && isset($bySession[$sid])) {
+                continue;
+            }
+            $client = $clientsByCode->get(trim((string) $row['service_code']));
+            if ($client) {
+                $needFallbackClientIds[$client->id] = (int) $client->id;
+            }
+            $ts = $row['timestamp'] ?? null;
+            if ($ts instanceof Carbon) {
+                $minTs = $minTs === null || $ts->lt($minTs) ? $ts->copy() : $minTs;
+                $maxTs = $maxTs === null || $ts->gt($maxTs) ? $ts->copy() : $maxTs;
+            }
+        }
+
+        $byClientPhone = [];
+        if ($needFallbackClientIds !== []) {
+            $q = UssdLog::query()
+                ->whereIn('client_id', array_values($needFallbackClientIds))
+                ->orderByDesc('id');
+
+            if ($minTs !== null && $maxTs !== null) {
+                $q->whereBetween('created_at', [
+                    $minTs->copy()->subHours(48)->format('Y-m-d H:i:s'),
+                    $maxTs->copy()->addHours(48)->format('Y-m-d H:i:s'),
+                ]);
+            }
+
+            foreach ($q->limit(40000)->cursor() as $log) {
+                $pk = $this->phoneKey((string) $log->phone_number);
+                if ($pk === '') {
+                    continue;
+                }
+                $byClientPhone[((int) $log->client_id).'|'.$pk][] = $log;
+            }
+        }
+
+        return [
+            'by_session' => $bySession,
+            'by_client_phone' => $byClientPhone,
+        ];
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<string, Client>  $clientsByCode
+     * @param  array{by_session: array<string, UssdLog>, by_client_phone: array<string, array<int, UssdLog>>}  $lookup
      * @param  array<int, bool>  $usedLogIds
      */
-    protected function findMatchingLocalLog(array $row, ?Client $client, $candidates, array $usedLogIds): ?UssdLog
+    protected function findMatchingLocalLogIndexed(array $row, $clientsByCode, array $lookup, array $usedLogIds): ?UssdLog
     {
         $sessionId = trim((string) ($row['session_id'] ?? ''));
-        if ($sessionId !== '') {
-            $bySession = $candidates->first(function (UssdLog $log) use ($sessionId, $usedLogIds) {
-                return ! isset($usedLogIds[$log->id]) && trim((string) $log->session_id) === $sessionId;
-            });
-            if ($bySession) {
+        if ($sessionId !== '' && isset($lookup['by_session'][$sessionId])) {
+            $bySession = $lookup['by_session'][$sessionId];
+            if (! isset($usedLogIds[$bySession->id])) {
                 return $bySession;
             }
         }
 
+        $client = $clientsByCode->get(trim((string) $row['service_code']));
         if (! $client) {
             return null;
         }
@@ -439,18 +657,15 @@ class UssdReconciliationService
             return null;
         }
 
-        $matches = $candidates->filter(function (UssdLog $log) use ($client, $phoneKey, $usedLogIds) {
-            if (isset($usedLogIds[$log->id])) {
-                return false;
+        $bucket = $lookup['by_client_phone'][((int) $client->id).'|'.$phoneKey] ?? [];
+        $matches = [];
+        foreach ($bucket as $log) {
+            if (! isset($usedLogIds[$log->id])) {
+                $matches[] = $log;
             }
-            if ((int) $log->client_id !== (int) $client->id) {
-                return false;
-            }
+        }
 
-            return $this->phoneKey((string) $log->phone_number) === $phoneKey;
-        });
-
-        if ($matches->isEmpty()) {
+        if ($matches === []) {
             return null;
         }
 
@@ -458,7 +673,10 @@ class UssdReconciliationService
         $targetDur = $row['duration_ms'];
         $targetTs = $row['timestamp'];
 
-        return $matches->sortBy(function (UssdLog $log) use ($targetHops, $targetDur, $targetTs) {
+        $bestLog = null;
+        $bestScore = null;
+
+        foreach ($matches as $log) {
             $hopsDiff = abs((int) ($log->hops ?? 1) - $targetHops);
             $durDiff = ($targetDur !== null && $log->duration_ms !== null)
                 ? abs((int) $log->duration_ms - (int) $targetDur)
@@ -467,19 +685,25 @@ class UssdReconciliationService
             $timeDiff = 999999;
             if ($targetTs && $log->created_at) {
                 $rawDiff = abs($log->created_at->diffInSeconds($targetTs));
-                // Account for dashboard vs server timezone offsets (up to ±12h mod 3600s)
                 $modDiff = min($rawDiff % 3600, 3600 - ($rawDiff % 3600));
                 $timeDiff = $rawDiff <= 900 ? $rawDiff : ($rawDiff <= 43200 ? 1000 + $modDiff : $rawDiff);
             }
 
-            return [
+            $score = [
                 $hopsDiff <= 1 ? 0 : 1,
                 $durDiff <= 5000 ? 0 : 1,
                 $hopsDiff,
                 $durDiff,
                 $timeDiff,
             ];
-        })->first();
+
+            if ($bestScore === null || $score < $bestScore) {
+                $bestScore = $score;
+                $bestLog = $log;
+            }
+        }
+
+        return $bestLog;
     }
 
     /**
@@ -501,22 +725,24 @@ class UssdReconciliationService
                 $map['phone_number'] = $idx;
             } elseif (in_array($norm, ['hops', 'hop', 'hops_count', 'hopscount'], true)) {
                 $map['hops'] = $idx;
-            } elseif (in_array($norm, ['duration', 'duration_in_millis', 'durationinmillis', 'dur'], true)) {
+            } elseif (in_array($norm, ['duration', 'duration_s', 'duration_in_millis', 'durationinmillis', 'dur'], true)) {
                 $map['duration'] = $idx;
-            } elseif (in_array($norm, ['cost', 'upstream_cost', 'at_cost', 'amount'], true)) {
+            } elseif (in_array($norm, ['cost', 'cost_ngn', 'upstream_cost', 'at_cost', 'at_cost_ngn', 'total_cost', 'session_cost', 'charge', 'fee', 'price', 'amount'], true)) {
                 $map['cost'] = $idx;
+            } elseif (in_array($norm, ['estimated_at_cost', 'estimated_at_cost_ngn', 'estimated_cost', 'estimated_cost_ngn'], true)) {
+                $map['estimated_cost'] = $idx;
             } elseif ($norm === 'status') {
                 $map['status'] = $idx;
-            } elseif (in_array($norm, ['session_id', 'sessionid'], true)) {
+            } elseif (in_array($norm, ['session_id', 'sessionid', 'at_session_id'], true)) {
                 $map['session_id'] = $idx;
             } elseif (in_array($norm, ['network', 'carrier', 'network_name', 'networkcode'], true)) {
                 $map['network'] = $idx;
-            } elseif (in_array($norm, ['error', 'error_message', 'errormessage'], true)) {
+            } elseif (in_array($norm, ['error', 'error_message', 'errormessage', 'gateway_error'], true)) {
                 $map['error'] = $idx;
             }
         }
 
-        if (isset($map['phone_number']) && (isset($map['cost']) || isset($map['status']) || isset($map['hops']))) {
+        if ((isset($map['phone_number']) || isset($map['session_id'])) && (isset($map['cost']) || isset($map['estimated_cost']) || isset($map['status']) || isset($map['hops']))) {
             return $map;
         }
 

@@ -574,15 +574,25 @@ class AdminController extends Controller
     public function reconcileAtCsv(Request $request, UssdReconciliationService $reconciler): RedirectResponse
     {
         $data = $request->validate([
-            'csv_file' => ['nullable', 'file', 'mimes:csv,txt', 'max:5120'],
-            'csv_text' => ['nullable', 'string', 'max:500000'],
+            'csv_file' => ['nullable', 'file', 'mimes:csv,txt', 'max:20480'],
+            'csv_text' => ['nullable', 'string', 'max:5000000'],
+            'preview_token' => ['nullable', 'string', 'max:80'],
+            'use_estimated_cost' => ['nullable', 'boolean'],
+            'reprocess_zero' => ['nullable', 'boolean'],
             'action' => ['required', 'in:preview,apply'],
         ]);
 
         $raw = '';
         if ($request->hasFile('csv_file')) {
             $raw = (string) file_get_contents($request->file('csv_file')->getRealPath());
-        } elseif (! empty($data['csv_text'])) {
+        } elseif (! empty($data['preview_token']) && preg_match('/^[A-Za-z0-9_-]{12,64}$/', (string) $data['preview_token'])) {
+            $tokenPath = 'reconcile_tmp/'.$data['preview_token'].'.csv';
+            if (Storage::disk('local')->exists($tokenPath)) {
+                $raw = (string) Storage::disk('local')->get($tokenPath);
+            }
+        }
+
+        if ($raw === '' && ! empty($data['csv_text'])) {
             $raw = (string) $data['csv_text'];
         }
 
@@ -597,19 +607,47 @@ class AdminController extends Controller
                 ->withErrors(['reconcile' => 'Could not detect any valid USSD session rows in the input.']);
         }
 
+        $options = [
+            'use_estimated_cost' => $request->boolean('use_estimated_cost'),
+            'reprocess_zero' => $request->boolean('reprocess_zero'),
+        ];
+
         if ($data['action'] === 'apply') {
-            $summary = $reconciler->apply($parsedRows);
+            $summary = $reconciler->apply($parsedRows, $options);
+            if (! empty($data['preview_token']) && preg_match('/^[A-Za-z0-9_-]{12,64}$/', (string) $data['preview_token'])) {
+                Storage::disk('local')->delete('reconcile_tmp/'.$data['preview_token'].'.csv');
+            }
             $this->recordAudit(
                 $request,
                 'ussd.reconcile_csv',
-                "AT CSV reconciliation: created={$summary['created']}, updated={$summary['updated']}, skipped={$summary['skipped']}, charged=₦{$summary['total_delta_charged']}"
+                "AT CSV reconciliation: created={$summary['created']}, updated={$summary['updated']}, skipped={$summary['skipped']}, missing_cost={$summary['missing_cost']}, charged=₦{$summary['total_delta_charged']}"
             );
 
+            $missingNotice = $summary['missing_cost'] > 0
+                ? " ({$summary['missing_cost']} row(s) had blank Cost and were left unbilled/unreconciled — provide Cost values or enable 'Fill blank Cost using Estimated AT Rate'.)"
+                : '';
+
             return redirect()->route('admin.logs', ['tab' => 'ussd'])
-                ->with('status', "Africa's Talking verification applied: {$summary['created']} missing session(s) backfilled, {$summary['updated']} session(s) reconciled, ₦".number_format($summary['total_delta_charged'], 2).' net billed.');
+                ->with('status', "Africa's Talking verification applied: {$summary['created']} missing session(s) backfilled, {$summary['updated']} session(s) reconciled, ₦".number_format($summary['total_delta_charged'], 2)." net billed.{$missingNotice}");
         }
 
-        $analysis = $reconciler->analyze($parsedRows);
+        // Purge stale preview tmp files (>2h old) and persist full CSV under a token so preview->apply works even for multi-MB exports
+        try {
+            foreach (Storage::disk('local')->files('reconcile_tmp') as $tmpFile) {
+                if (Storage::disk('local')->lastModified($tmpFile) < now()->subHours(2)->timestamp) {
+                    Storage::disk('local')->delete($tmpFile);
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        $previewToken = bin2hex(random_bytes(16));
+        Storage::disk('local')->put("reconcile_tmp/{$previewToken}.csv", $raw);
+
+        $analysis = $reconciler->analyze($parsedRows, $options);
+        $maxPreviewRows = 250;
+        $slicedItems = array_slice($analysis['items'], 0, $maxPreviewRows);
+
         $previewItems = array_map(function (array $item) {
             return [
                 'at' => $item['at'],
@@ -623,14 +661,79 @@ class AdminController extends Controller
                 'local_billed' => $item['local_billed'],
                 'delta' => $item['delta'],
             ];
-        }, $analysis['items']);
+        }, $slicedItems);
 
         return redirect()->route('admin.logs', ['tab' => 'reconcile'])
             ->with('at_reconcile_preview', [
                 'totals' => $analysis['totals'],
                 'items' => $previewItems,
-                'raw_csv' => $raw,
+                'total_item_count' => count($analysis['items']),
+                'preview_capped' => count($analysis['items']) > $maxPreviewRows,
+                'preview_token' => $previewToken,
+                'use_estimated_cost' => $options['use_estimated_cost'],
+                'reprocess_zero' => $options['reprocess_zero'],
+                'raw_csv' => strlen($raw) <= 65536 ? $raw : '',
             ]);
+    }
+
+    public function reconcileAtCsvBatch(Request $request, UssdReconciliationService $reconciler): JsonResponse
+    {
+        $data = $request->validate([
+            'csv_chunk' => ['required', 'string', 'max:2000000'],
+            'use_estimated_cost' => ['nullable', 'boolean'],
+            'reprocess_zero' => ['nullable', 'boolean'],
+            'finalize' => ['nullable', 'boolean'],
+            'total_created' => ['nullable', 'integer', 'min:0'],
+            'total_updated' => ['nullable', 'integer', 'min:0'],
+            'total_skipped' => ['nullable', 'integer', 'min:0'],
+            'total_missing_cost' => ['nullable', 'integer', 'min:0'],
+            'total_charged' => ['nullable', 'numeric'],
+        ]);
+
+        $parsedRows = $reconciler->parseInput((string) $data['csv_chunk']);
+        if (empty($parsedRows)) {
+            return response()->json([
+                'ok' => true,
+                'created' => 0,
+                'updated' => 0,
+                'skipped' => 0,
+                'missing_cost' => 0,
+                'total_delta_charged' => 0.0,
+            ]);
+        }
+
+        $summary = $reconciler->apply($parsedRows, [
+            'use_estimated_cost' => $request->boolean('use_estimated_cost'),
+            'reprocess_zero' => $request->boolean('reprocess_zero'),
+        ]);
+
+        if ($request->boolean('finalize')) {
+            $c = ((int) ($data['total_created'] ?? 0)) + $summary['created'];
+            $u = ((int) ($data['total_updated'] ?? 0)) + $summary['updated'];
+            $s = ((int) ($data['total_skipped'] ?? 0)) + $summary['skipped'];
+            $m = ((int) ($data['total_missing_cost'] ?? 0)) + $summary['missing_cost'];
+            $billed = round(((float) ($data['total_charged'] ?? 0)) + $summary['total_delta_charged'], 2);
+
+            $this->recordAudit(
+                $request,
+                'ussd.reconcile_csv',
+                "AT CSV reconciliation: created={$c}, updated={$u}, skipped={$s}, missing_cost={$m}, charged=₦{$billed}"
+            );
+
+            $missingNotice = $m > 0
+                ? " ({$m} row(s) had blank Cost and were skipped.)"
+                : '';
+            session()->flash('status', "Africa's Talking verification applied: {$c} missing session(s) backfilled, {$u} session(s) reconciled, ₦".number_format($billed, 2)." net billed.{$missingNotice}");
+        }
+
+        return response()->json([
+            'ok' => true,
+            'created' => $summary['created'],
+            'updated' => $summary['updated'],
+            'skipped' => $summary['skipped'],
+            'missing_cost' => $summary['missing_cost'],
+            'total_delta_charged' => $summary['total_delta_charged'],
+        ]);
     }
 
     public function reconcileSingleUssdLog(
