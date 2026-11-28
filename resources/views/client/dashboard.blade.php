@@ -187,6 +187,48 @@
             </div>
         </div>
 
+        <!-- Monthly Usage & Cost Statement (Modeled on August_UssdSessions_Report.xlsx) -->
+        <div class="box col-span-12 bg-n0 border border-n30">
+            <div class="bb-dashed mb-4 flex flex-wrap items-center justify-between gap-3 pb-4">
+                <div>
+                    <h4 class="h4">{{ $monthlyPeriod['label'] }} Usage &amp; Cost Statement</h4>
+                    <p class="text-xs text-n100 mt-0.5">Live monthly summary with downloadable Excel statement (Dashboard Summary + Session Data)</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <a href="{{ route('reports.monthly') }}" class="btn-outline py-1.5 px-3 text-xs">
+                        <i class="las la-chart-bar"></i> View Full Monthly Report
+                    </a>
+                    <a href="{{ route('reports.monthly.download', ['month' => $monthlyPeriod['month']]) }}" class="btn-primary py-1.5 px-3 text-xs">
+                        <i class="las la-file-excel"></i> Download Excel (.xlsx)
+                    </a>
+                </div>
+            </div>
+            <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div class="rounded-xl border border-n30 p-3">
+                    <span class="text-[11px] text-n100">Month Sessions</span>
+                    <div class="text-lg font-bold">{{ number_format($monthlySummary['total_sessions']) }}</div>
+                </div>
+                <div class="rounded-xl border border-n30 p-3">
+                    <span class="text-[11px] text-n100">Unique Users</span>
+                    <div class="text-lg font-bold">{{ number_format($monthlySummary['unique_users']) }}</div>
+                </div>
+                <div class="rounded-xl border border-n30 p-3">
+                    <span class="text-[11px] text-n100">Month USSD Cost</span>
+                    <div class="text-lg font-bold text-primary">₦{{ number_format($monthlySummary['total_cost'], 2) }}</div>
+                </div>
+                <div class="rounded-xl border border-n30 p-3">
+                    <span class="text-[11px] text-n100">Avg. Cost / Session</span>
+                    <div class="text-lg font-bold">₦{{ number_format($monthlySummary['avg_cost_per_session'], 2) }}</div>
+                </div>
+                <div class="rounded-xl border border-n30 p-3 col-span-2 lg:col-span-1">
+                    <span class="text-[11px] text-n100">Remaining Balance</span>
+                    <div class="text-lg font-bold {{ $monthlySummary['remaining_balance'] < 0 ? 'text-error' : 'text-[#10B981]' }}">
+                        ₦{{ number_format($monthlySummary['remaining_balance'], 2) }}
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- Recent USSD Sessions -->
         <div class="box col-span-12 lg:col-span-6 bg-n0 border border-n30">
             <div class="bb-dashed mb-4 flex items-center justify-between pb-4">

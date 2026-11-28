@@ -376,13 +376,36 @@
                         <span class="text-n100">
                             Tip: Filter (e.g. <strong>Awaiting / Unreconciled AT Event</strong>) and download the exact matching CSV to compare or upload in <strong>Verify vs AT (CSV)</strong>.
                         </span>
-                        <a id="admin-ussd-export-filter-btn"
-                            href="{{ route('admin.reports.export', array_merge(['type' => 'ussd'], request()->only(['q', 'status', 'date_from', 'date_to']))) }}"
-                            class="btn-outline py-1.5 px-3 text-xs">
-                            <i class="las la-file-csv"></i> Download Filtered CSV
-                        </a>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <a id="admin-ussd-export-filter-btn"
+                                href="{{ route('admin.reports.export', array_merge(['type' => 'ussd'], request()->only(['q', 'status', 'date_from', 'date_to']))) }}"
+                                class="btn-outline py-1.5 px-3 text-xs">
+                                <i class="las la-file-csv"></i> Download Filtered CSV
+                            </a>
+                        </div>
                     </div>
                 </form>
+
+                @if ($statusFilter === 'unreconciled' && ($ussdSummary['unreconciled_count'] ?? 0) > 0)
+                    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-4 py-2.5 text-xs">
+                        <span>
+                            <strong>{{ number_format($ussdSummary['unreconciled_count']) }}</strong> unreconciled session(s) remain across the database. If the filtered rows are old already-settled/free traffic you do not want to bill, you can mark them settled cleanly.
+                        </span>
+                        <form method="POST" action="{{ route('admin.logs.settle-unreconciled') }}"
+                            data-confirm="Mark all currently filtered unreconciled sessions as settled (₦0.00) so they clear from the Unreconciled alert counter? (Existing ₦0.00 billed amounts stay unchanged.)"
+                            data-confirm-title="Settle Filtered Unreconciled Alerts"
+                            data-confirm-label="Mark Settled (₦0)"
+                            data-confirm-tone="primary">
+                            @csrf
+                            <input type="hidden" name="q" value="{{ $search }}" />
+                            <input type="hidden" name="date_from" value="{{ $dateFrom }}" />
+                            <input type="hidden" name="date_to" value="{{ $dateTo }}" />
+                            <button type="submit" class="btn-secondary py-1.5 px-3 text-xs">
+                                <i class="las la-check-circle"></i> Mark Filtered Unreconciled Settled (₦0)
+                            </button>
+                        </form>
+                    </div>
+                @endif
             @endif
 
             <div class="overflow-x-auto" id="admin-logs-table-container">

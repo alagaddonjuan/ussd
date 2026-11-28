@@ -3,6 +3,7 @@
 use App\Mail\GatewayAlertMail;
 use App\Models\WebhookLog;
 use App\Services\MaintenanceBillingService;
+use App\Services\MonthlyUssdReportService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Mail;
@@ -51,6 +52,12 @@ Artisan::command('q4:health-check {--threshold=5 : Minimum failed webhooks in 60
     $this->info("Gateway healthy ({$count} webhook errors in last {$windowMinutes}m, threshold {$threshold}).");
 })->purpose('Monitor USSD/billing webhooks for anomaly spikes');
 
+Artisan::command('q4:generate-monthly-reports {--month= : Target YYYY-MM month (defaults to previous month)}', function (MonthlyUssdReportService $reports) {
+    $res = $reports->generateMonthlyArchive($this->option('month') ?: null);
+    $this->info("Generated {$res['generated']} monthly Excel USSD report(s) for {$res['month']}.");
+})->purpose('Automatically generate monthly USSD Excel reports for active clients');
+
 Schedule::command('q4:bill-maintenance --suspend')->monthlyOn(1, '00:05');
+Schedule::command('q4:generate-monthly-reports')->monthlyOn(1, '00:15');
 Schedule::command('q4:remind-maintenance')->monthlyOn(20, '08:00');
 Schedule::command('q4:health-check')->hourly();

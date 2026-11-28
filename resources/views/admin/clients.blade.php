@@ -148,6 +148,9 @@
                                 <i class="las la-file-download"></i> View KYC Doc
                             </a>
                         @endif
+                        <a href="{{ route('admin.reports.monthly', ['client_id' => $c->id]) }}" class="btn-outline py-1.5 px-3 text-xs">
+                            <i class="las la-file-excel"></i> Monthly Report
+                        </a>
                         <form method="POST" action="{{ route('admin.clients.perfex-invoice', $c) }}">
                             @csrf
                             <button type="submit" class="btn-secondary py-1.5 px-3 text-xs"
@@ -232,23 +235,29 @@
                         </div>
                     </form>
 
-                    <!-- Manual Credit/Debit -->
+                    <!-- Manual Credit/Debit & Silent Opening Balance -->
                     <form method="POST" action="{{ route('admin.clients.transaction', $c) }}" class="col-span-12 xl:col-span-4 grid grid-cols-12 gap-2 items-end border-t xl:border-t-0 xl:border-l border-n30 pt-3 xl:pt-0 xl:pl-4">
                         @csrf
-                        <div class="col-span-4">
+                        <div class="col-span-5">
                             <label class="block text-xs font-medium mb-1">Action</label>
-                            <select name="type" class="w-full rounded-xl border border-n30 bg-secondary/5 px-3 py-2 text-xs">
-                                <option value="credit">Credit (+)</option>
+                            <select name="type" class="w-full rounded-xl border border-n30 bg-secondary/5 px-2.5 py-2 text-xs">
+                                <option value="opening_credit">Opening Bal. (+ No Top-Up)</option>
+                                <option value="credit">Credit (+ Top-Up)</option>
                                 <option value="debit">Debit (-)</option>
+                                <option value="opening_debit">Balance Adj. (- No Top-Up)</option>
                             </select>
                         </div>
                         <div class="col-span-4">
                             <label class="block text-xs font-medium mb-1">Amount</label>
-                            <input type="number" name="amount" min="1" step="1" required placeholder="1000"
-                                class="w-full rounded-xl border border-n30 bg-secondary/5 px-3 py-2 text-xs" />
+                            <input type="number" name="amount" min="1" step="0.01" required placeholder="408873"
+                                class="w-full rounded-xl border border-n30 bg-secondary/5 px-2.5 py-2 text-xs" />
                         </div>
-                        <div class="col-span-4">
-                            <button type="submit" class="btn-secondary w-full justify-center py-2 px-3 text-xs">Apply</button>
+                        <div class="col-span-3">
+                            <button type="submit" class="btn-secondary w-full justify-center py-2 px-2.5 text-xs">Apply</button>
+                        </div>
+                        <div class="col-span-12">
+                            <input type="text" name="notes" placeholder="Optional note (e.g. Prior wallet balance brought forward)"
+                                class="w-full rounded-xl border border-n30 bg-secondary/5 px-2.5 py-1.5 text-[11px]" />
                         </div>
                     </form>
                 </div>

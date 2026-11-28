@@ -5,6 +5,7 @@ use App\Http\Controllers\Auth\AuthController;
 use App\Http\Controllers\Client\ApiKeyController;
 use App\Http\Controllers\Client\BillingController;
 use App\Http\Controllers\Client\DashboardController;
+use App\Http\Controllers\Client\ReportController;
 use App\Http\Controllers\Client\ServiceController;
 use App\Http\Controllers\Client\SettingsController;
 use App\Http\Controllers\Client\TeamController;
@@ -94,6 +95,10 @@ Route::middleware(['auth', 'active.client'])->group(function () {
     Route::post('/billing/paystack', [BillingController::class, 'initializePaystack'])->name('billing.paystack');
     Route::get('/billing/verify', [BillingController::class, 'verifyPaystack'])->name('billing.verify');
 
+    // Monthly USSD Reports (Excel & Dashboard Summary)
+    Route::get('/reports/monthly', [ReportController::class, 'monthly'])->name('reports.monthly');
+    Route::get('/reports/monthly/download', [ReportController::class, 'downloadMonthly'])->name('reports.monthly.download');
+
     // API Keys
     Route::get('/api-keys', [ApiKeyController::class, 'index'])->name('keys.index');
     Route::post('/api-keys', [ApiKeyController::class, 'store'])->name('keys.store');
@@ -143,8 +148,12 @@ Route::middleware(['auth', 'active.client'])->group(function () {
         Route::get('/logs/{ussdLog}/details', [AdminController::class, 'ussdLogDetails'])->name('logs.details');
         Route::post('/logs/reconcile', [AdminController::class, 'reconcileAtCsv'])->name('logs.reconcile');
         Route::post('/logs/reconcile-batch', [AdminController::class, 'reconcileAtCsvBatch'])->name('logs.reconcile-batch');
+        Route::post('/logs/settle-unreconciled', [AdminController::class, 'settleUnreconciledLogs'])->name('logs.settle-unreconciled');
         Route::post('/logs/{ussdLog}/reconcile', [AdminController::class, 'reconcileSingleUssdLog'])->name('logs.reconcile-single');
         Route::post('/webhooks/{webhookLog}/replay', [AdminController::class, 'replayWebhook'])->name('webhooks.replay');
+        Route::get('/reports-monthly', [AdminController::class, 'monthlyReports'])->name('reports.monthly');
+        Route::get('/reports-monthly/download', [AdminController::class, 'downloadMonthlyReport'])->name('reports.monthly.download');
+        Route::post('/reports-monthly/generate', [AdminController::class, 'generateMonthlyReports'])->name('reports.monthly.generate');
         Route::get('/reports/{type}', [AdminController::class, 'exportCsv'])->name('reports.export');
 
         Route::get('/ussd-menus', [AdminController::class, 'ussdMenus'])->name('ussd-menus');

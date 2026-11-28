@@ -17,6 +17,7 @@ use App\Models\UssdPricing;
 use App\Models\WebhookLog;
 use App\Services\AfricasTalkingService;
 use App\Services\MaintenanceBillingService;
+use App\Services\MonthlyUssdReportService;
 use App\Services\PerfexCrmService;
 use App\Services\UssdEngineService;
 use App\Services\UssdReconciliationService;
@@ -373,15 +374,16 @@ class AdminController extends Controller
     public function manualTransaction(Request $request, Client $client): RedirectResponse
     {
         $data = $request->validate([
-            'type' => ['required', 'in:credit,debit'],
+            'type' => ['required', 'in:credit,debit,opening_credit,opening_debit'],
             'amount' => ['required', 'numeric', 'min:1', 'max:10000000'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
         $amount = round((float) $data['amount'], 2);
         $type = $data['type'];
+        $isSilentAdjustment = in_array($type, ['opening_credit', 'opening_debit'], true);
 
-        $ok = DB::transaction(function () use ($client, $type, $amount, $data): bool {
+        $ok = DB::transaction(function () use ($client, $type, $amount, $data, $isSilentAdjustment): bool {
             $locked = Client::query()->whereKey($client->id)->lockForUpdate()->first();
             if (! $locked) {
                 return false;
@@ -391,29 +393,45 @@ class AdminController extends Controller
                 return false;
             }
 
-            if ($type === 'credit') {
+            if (in_array($type, ['credit', 'opening_credit'], true)) {
                 $locked->increment('token_balance', $amount);
             } else {
                 $locked->decrement('token_balance', $amount);
             }
 
-            Transaction::create([
-                'client_id' => $locked->id,
-                'type' => $type,
-                'reference' => 'admin_'.$type.'_'.now()->timestamp.'_'.random_int(100, 999),
-                'amount' => $amount,
-                'tokens_purchased' => $type === 'credit' ? (int) round($amount) : 0,
-                'status' => 'success',
-                'gateway' => $type === 'credit' ? 'admin_manual' : 'admin_debit',
-                'notes' => $data['notes'] ?? null,
-                'created_at' => now(),
-            ]);
+            if (! $isSilentAdjustment) {
+                Transaction::create([
+                    'client_id' => $locked->id,
+                    'type' => $type,
+                    'reference' => 'admin_'.$type.'_'.now()->timestamp.'_'.random_int(100, 999),
+                    'amount' => $amount,
+                    'tokens_purchased' => $type === 'credit' ? (int) round($amount) : 0,
+                    'status' => 'success',
+                    'gateway' => $type === 'credit' ? 'admin_manual' : 'admin_debit',
+                    'notes' => $data['notes'] ?? null,
+                    'created_at' => now(),
+                ]);
+            }
 
             return true;
         });
 
         if (! $ok) {
             return back()->withErrors(['amount' => 'Insufficient balance for manual debit.']);
+        }
+
+        $client->refresh();
+        if ($isSilentAdjustment) {
+            $sign = $type === 'opening_credit' ? '+' : '-';
+            $noteSuffix = ! empty($data['notes']) ? " ({$data['notes']})" : '';
+            $this->recordAudit(
+                $request,
+                'client.opening_balance',
+                "Silent balance adjustment {$sign}₦".number_format($amount, 2)." for {$client->name}{$noteSuffix}; remaining balance now ₦".number_format((float) $client->token_balance, 2),
+                $client->id
+            );
+
+            return back()->with('status', "Opening balance adjustment ({$sign}₦".number_format($amount, 2).") applied silently to {$client->name} without adding a top-up record. Remaining balance: ₦".number_format((float) $client->token_balance, 2).'.');
         }
 
         $this->recordAudit($request, 'client.wallet_'.$type, "Manual {$type} of ₦{$amount} for {$client->name}", $client->id);
@@ -766,6 +784,105 @@ class AdminController extends Controller
         );
 
         return back()->with('status', "Reconciled session #{$ussdLog->id}: AT cost ₦".number_format($res['at_cost'], 2).', billed client ₦'.number_format($res['client_charge'], 2).'.');
+    }
+
+    public function settleUnreconciledLogs(Request $request): RedirectResponse
+    {
+        $search = trim((string) $request->input('q', ''));
+        $dateFrom = trim((string) $request->input('date_from', ''));
+        $dateTo = trim((string) $request->input('date_to', ''));
+
+        $query = $this->buildFilteredUssdQuery($search, 'unreconciled', $dateFrom, $dateTo);
+        $this->applyUssdStatusFilter($query, 'unreconciled');
+
+        $count = $query->update(['reconciled_at' => now()]);
+
+        $scope = trim(implode(' ', array_filter([
+            $search !== '' ? "q=\"{$search}\"" : null,
+            $dateFrom !== '' ? "from={$dateFrom}" : null,
+            $dateTo !== '' ? "to={$dateTo}" : null,
+        ])));
+        $this->recordAudit(
+            $request,
+            'ussd.settle_unreconciled',
+            "Marked {$count} unreconciled session(s) as settled (₦0)".($scope !== '' ? " [{$scope}]" : '')
+        );
+
+        return redirect()->route('admin.logs', ['tab' => 'ussd'])
+            ->with('status', "Marked {$count} filtered unreconciled session(s) as settled at ₦0.00.");
+    }
+
+    public function monthlyReports(Request $request, MonthlyUssdReportService $reports): View
+    {
+        $clients = Client::query()
+            ->where(fn ($q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
+            ->orderByDesc('ussd_code')
+            ->orderBy('name')
+            ->get();
+
+        $selectedClientId = (int) $request->query('client_id', 0);
+        $selectedClient = $selectedClientId > 0
+            ? $clients->firstWhere('id', $selectedClientId)
+            : ($clients->first(fn ($c) => ! empty($c->ussd_code)) ?? $clients->first());
+
+        $period = $reports->resolvePeriod(
+            $request->query('month'),
+            $request->query('date_from'),
+            $request->query('date_to')
+        );
+
+        $summary = $selectedClient
+            ? $reports->buildSummary($selectedClient, $period['start'], $period['end'], true)
+            : null;
+        $months = $reports->availableMonths($selectedClient?->id);
+
+        return view('admin.reports-monthly', [
+            'clients' => $clients,
+            'selectedClient' => $selectedClient,
+            'period' => $period,
+            'summary' => $summary,
+            'months' => $months,
+        ]);
+    }
+
+    public function downloadMonthlyReport(Request $request, MonthlyUssdReportService $reports): BinaryFileResponse|RedirectResponse
+    {
+        $clientId = (int) $request->query('client_id', 0);
+        $client = $clientId > 0
+            ? Client::query()->find($clientId)
+            : Client::query()->whereNotNull('ussd_code')->where('ussd_code', '!=', '')->first();
+
+        if (! $client) {
+            return back()->withErrors(['report' => 'Select a valid client to download the monthly USSD report.']);
+        }
+
+        $period = $reports->resolvePeriod(
+            $request->query('month'),
+            $request->query('date_from'),
+            $request->query('date_to')
+        );
+
+        return $reports->streamXlsxDownload(
+            $client,
+            $period['start'],
+            $period['end'],
+            $period['label'],
+            $period['short_label']
+        );
+    }
+
+    public function generateMonthlyReports(Request $request, MonthlyUssdReportService $reports): RedirectResponse
+    {
+        $month = (string) $request->input('month', now()->format('Y-m'));
+        $res = $reports->generateMonthlyArchive($month);
+
+        $this->recordAudit(
+            $request,
+            'reports.monthly_generated',
+            "Generated {$res['generated']} monthly Excel USSD report(s) for {$res['month']}"
+        );
+
+        return back()->with('status', "Generated {$res['generated']} monthly Excel report(s) for {$res['month']} under storage/app/monthly_reports/{$res['month']}.");
     }
 
     /**

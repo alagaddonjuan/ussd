@@ -950,4 +950,167 @@ class AdminPortalTest extends TestCase
         $this->assertEquals(30.00, (float) $oldRow2->client_price);
         $this->assertDatabaseHas('admin_audit_logs', ['action' => 'ussd.reconcile_csv']);
     }
+
+    public function test_silent_opening_balance_adjustment_ngn_nan_reconciliation_settle_unreconciled_and_monthly_xlsx_reports(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+
+        $admin = Client::create([
+            'name' => 'Finance Admin',
+            'email' => 'finance-admin@example.com',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'status' => 'active',
+        ]);
+
+        // Client with negative -303,712.00 after backlog billing who previously had 408,873.00 opening balance
+        $client = Client::create([
+            'name' => 'Modern Lottery Report',
+            'email' => 'ml-report@example.com',
+            'password' => Hash::make('Password123!'),
+            'ussd_code' => '*347*102#',
+            'token_balance' => -303712.00,
+            'status' => 'active',
+        ]);
+
+        // 1) Silent opening balance adjustment adds 408,873 -> remaining balance 105,161.00 without creating a Top-Up transaction
+        $this->actingAs($admin)->post("/admin/clients/{$client->id}/transaction", [
+            'type' => 'opening_credit',
+            'amount' => 408873.00,
+            'notes' => 'Prior balance carried forward',
+        ])->assertSessionHas('status');
+
+        $client->refresh();
+        $this->assertEquals(105161.00, (float) $client->token_balance);
+        $this->assertSame(0, Transaction::query()->where('client_id', $client->id)->count());
+        $this->assertDatabaseHas('admin_audit_logs', [
+            'action' => 'client.opening_balance',
+            'target_client_id' => $client->id,
+        ]);
+
+        // Verify Client Billing & Admin Overview show remaining 105,161.00 without inflating Top-Ups
+        $this->actingAs($client)->get('/billing')
+            ->assertOk()
+            ->assertSee('105,161.00')
+            ->assertSee('No transactions yet.');
+
+        // 2) Session logs for Monthly Report + NGN nan reconciliation + Settle Unreconciled action
+        $monthStart = now()->startOfMonth()->addHours(10);
+        $nanLog = UssdLog::create([
+            'client_id' => $client->id,
+            'phone_number' => '+2348034713403',
+            'session_id' => 'ATUid_nan_1',
+            'service_code' => '*347*102#',
+            'network_name' => 'MTN Nigeria',
+            'hops' => 1,
+            'duration_ms' => 1000,
+            'cost' => 0,
+            'client_price' => 0,
+            'upstream_cost' => 0,
+            'status' => 'Incomplete',
+            'created_at' => $monthStart,
+        ]);
+
+        $unrecToSettle = UssdLog::create([
+            'client_id' => $client->id,
+            'phone_number' => '+2348060260553',
+            'session_id' => 'ATUid_old_settle_1',
+            'service_code' => '*347*102#',
+            'network_name' => 'MTN Nigeria',
+            'hops' => 1,
+            'duration_ms' => 2000,
+            'cost' => 0,
+            'client_price' => 0,
+            'upstream_cost' => 0,
+            'status' => 'Success',
+            'created_at' => $monthStart->copy()->addMinutes(5),
+        ]);
+
+        UssdLog::create([
+            'client_id' => $client->id,
+            'phone_number' => '+2348034713403',
+            'session_id' => 'ATUid_paid_rpt_1',
+            'service_code' => '*347*102#',
+            'network_name' => 'MTN Nigeria',
+            'hops' => 3,
+            'duration_ms' => 24000,
+            'cost' => 60.00,
+            'client_price' => 60.00,
+            'upstream_cost' => 15.00,
+            'status' => 'Success',
+            'final_user_string' => '1*2',
+            'reconciled_at' => now(),
+            'created_at' => $monthStart->copy()->addMinutes(10),
+        ]);
+
+        // Reconcile explicit "NGN nan" incomplete AT row -> marks reconciled_at cleanly without missing_cost block
+        $nanCsv = implode("\n", [
+            'Date,SessionId,Service Code,Phone Number,Hops,Duration,Cost,Status',
+            $monthStart->format('F j, Y g:i A').',ATUid_nan_1,*347*102#,+2348034713403,1,1s,NGN nan,Incomplete',
+        ]);
+        $this->actingAs($admin)->post('/admin/logs/reconcile', [
+            'csv_text' => $nanCsv,
+            'action' => 'apply',
+        ])->assertSessionHas('status');
+        $this->assertNotNull($nanLog->fresh()->reconciled_at);
+
+        // Admin explicitly settles remaining filtered unreconciled row
+        $this->actingAs($admin)->post('/admin/logs/settle-unreconciled', [
+            'q' => 'ATUid_old_settle_1',
+        ])->assertSessionHas('status');
+        $this->assertNotNull($unrecToSettle->fresh()->reconciled_at);
+
+        // 3) Client dashboard & monthly report view + XLSX workbook download
+        $currentMonth = now()->format('Y-m');
+        $this->actingAs($client)->get('/dashboard')
+            ->assertOk()
+            ->assertSee('105,161.00')
+            ->assertSee('Usage &amp; Cost Statement', false)
+            ->assertDontSee("Africa's Talking");
+
+        $this->actingAs($client)->get("/reports/monthly?month={$currentMonth}")
+            ->assertOk()
+            ->assertSee('2348034713403')
+            ->assertSee('NGN 60.00')
+            ->assertDontSee("Africa's Talking")
+            ->assertDontSee('Admin Only');
+
+        $clientXlsxRes = $this->actingAs($client)->get("/reports/monthly/download?month={$currentMonth}")
+            ->assertOk();
+        $xlsxPath = $clientXlsxRes->baseResponse->getFile()->getPathname();
+
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($xlsxPath) === true);
+        $workbookXml = (string) $zip->getFromName('xl/workbook.xml');
+        $sheet1Xml = (string) $zip->getFromName('xl/worksheets/sheet1.xml');
+        $sheet2Xml = (string) $zip->getFromName('xl/worksheets/sheet2.xml');
+        $zip->close();
+        @unlink($xlsxPath);
+
+        $this->assertStringContainsString('Dashboard Summary', $workbookXml);
+        $this->assertStringContainsString('Session Data', $workbookXml);
+        $this->assertStringContainsString('USSD Traffic &amp; Cost Dashboard', $sheet1Xml);
+        $this->assertStringContainsString('Top 5 Most Active Phone Numbers', $sheet1Xml);
+        $this->assertStringContainsString('2348034713403', $sheet1Xml);
+        $this->assertStringContainsString('105,161.00', $sheet1Xml);
+        $this->assertStringContainsString('SessionId', $sheet2Xml);
+        $this->assertStringContainsString('ATUid_paid_rpt_1', $sheet2Xml);
+        $this->assertStringContainsString('NGN 60.0000', $sheet2Xml);
+        $this->assertStringNotContainsString("Africa's Talking", $sheet1Xml);
+
+        // 4) Admin monthly report view + XLSX download + artisan archive command
+        $this->actingAs($admin)->get("/admin/reports-monthly?client_id={$client->id}&month={$currentMonth}")
+            ->assertOk()
+            ->assertSee('Modern Lottery Report')
+            ->assertSee('₦15.00');
+
+        $adminXlsxRes = $this->actingAs($admin)->get("/admin/reports-monthly/download?client_id={$client->id}&month={$currentMonth}")
+            ->assertOk();
+        $adminXlsxPath = $adminXlsxRes->baseResponse->getFile()->getPathname();
+        $this->assertFileExists($adminXlsxPath);
+        @unlink($adminXlsxPath);
+
+        $this->artisan("q4:generate-monthly-reports --month={$currentMonth}")
+            ->assertExitCode(0);
+    }
 }

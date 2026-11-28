@@ -48,6 +48,12 @@
                             </a>
                         </li>
                         <li class="menu-li">
+                            <a href="{{ route('reports.monthly') }}" class="menu-link {{ request()->routeIs('reports.monthly*') ? 'active' : '' }}">
+                                <i class="las la-file-excel"></i>
+                                <span>Monthly Reports</span>
+                            </a>
+                        </li>
+                        <li class="menu-li">
                             <a href="{{ route('keys.index') }}" class="menu-link {{ request()->routeIs('keys.*') ? 'active' : '' }}">
                                 <i class="las la-key"></i>
                                 <span>API Keys</span>
@@ -116,9 +122,15 @@
                                 </a>
                             </li>
                             <li class="menu-li">
-                                <a href="{{ route('admin.logs') }}" class="menu-link {{ request()->routeIs('admin.logs') ? 'active' : '' }}">
+                                <a href="{{ route('admin.logs') }}" class="menu-link {{ request()->routeIs('admin.logs*') ? 'active' : '' }}">
                                     <i class="las la-list-alt"></i>
                                     <span>System Logs</span>
+                                </a>
+                            </li>
+                            <li class="menu-li">
+                                <a href="{{ route('admin.reports.monthly') }}" class="menu-link {{ request()->routeIs('admin.reports.monthly*') ? 'active' : '' }}">
+                                    <i class="las la-file-excel"></i>
+                                    <span>Monthly Usage Reports</span>
                                 </a>
                             </li>
                             <li class="menu-li">

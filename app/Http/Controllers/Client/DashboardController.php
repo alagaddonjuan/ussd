@@ -7,6 +7,7 @@ use App\Models\Client;
 use App\Models\SmsLog;
 use App\Models\Transaction;
 use App\Models\UssdLog;
+use App\Services\MonthlyUssdReportService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -123,6 +124,10 @@ class DashboardController extends Controller
             ->sortDesc()
             ->all();
 
+        $reportService = app(MonthlyUssdReportService::class);
+        $monthlyPeriod = $reportService->resolvePeriod(now()->format('Y-m'));
+        $monthlySummary = $reportService->buildSummary($client, $monthlyPeriod['start'], $monthlyPeriod['end'], false);
+
         return compact(
             'client',
             'totalSms',
@@ -141,7 +146,9 @@ class DashboardController extends Controller
             'completionRate',
             'avgDurationSec',
             'avgHops',
-            'carrierBreakdown'
+            'carrierBreakdown',
+            'monthlyPeriod',
+            'monthlySummary'
         );
     }
 }

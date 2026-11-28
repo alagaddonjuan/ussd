@@ -109,6 +109,7 @@ class PortalViewsTest extends TestCase
             ->assertSee('Quick Text-to-Menu Builder')
             ->assertDontSee("Africa's Talking");
         $this->actingAs($admin)->get('/billing')->assertOk();
+        $this->actingAs($admin)->get('/reports/monthly')->assertOk()->assertDontSee("Africa's Talking");
         $this->actingAs($admin)->get('/api-keys')->assertOk();
         $this->actingAs($admin)->get('/team')->assertOk();
         $this->actingAs($admin)->get('/settings/profile')->assertOk();
@@ -132,6 +133,7 @@ class PortalViewsTest extends TestCase
         $this->actingAs($admin)->get('/admin/logs?tab=webhooks')->assertOk();
         $this->actingAs($admin)->get('/admin/logs?tab=audit')->assertOk();
         $this->actingAs($admin)->get('/admin/ussd-menus')->assertOk();
+        $this->actingAs($admin)->get('/admin/reports-monthly')->assertOk();
         $this->actingAs($admin)->get('/admin/announcements')->assertOk();
     }
 }

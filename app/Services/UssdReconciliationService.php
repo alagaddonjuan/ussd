@@ -78,7 +78,8 @@ class UssdReconciliationService
 
             $atCost = $this->engine->parseAtCost($rawCost);
             $estCost = $this->engine->parseAtCost($rawEstCost);
-            if ($phone === '' && $serviceCode === '' && $sessionId === '' && $atCost === null) {
+            $isNanCost = $rawCost !== '' && preg_match('/\bnan\b/i', $rawCost) === 1;
+            if ($phone === '' && $serviceCode === '' && $sessionId === '' && $atCost === null && ! $isNanCost) {
                 continue;
             }
 
@@ -92,7 +93,7 @@ class UssdReconciliationService
                 'hops' => is_numeric($rawHops) ? max(1, (int) $rawHops) : 1,
                 'duration_ms' => $this->parseDurationMs($rawDuration),
                 'raw_cost' => $rawCost,
-                'has_cost' => $atCost !== null,
+                'has_cost' => $atCost !== null || $isNanCost,
                 'at_cost' => $atCost ?? 0.0,
                 'estimated_cost' => $estCost,
                 'status' => $status !== '' ? $status : 'Success',
