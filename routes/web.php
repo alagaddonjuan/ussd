@@ -78,6 +78,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
     Route::get('/ussd-menus/{menu}', [UssdMenuController::class, 'show'])->name('ussd.menus.show');
     Route::post('/ussd-menus/{menu}/activate', [UssdMenuController::class, 'setActive'])->name('ussd.menus.activate');
     Route::delete('/ussd-menus/{menu}', [UssdMenuController::class, 'archive'])->name('ussd.menus.archive');
+    Route::delete('/ussd-menus/{menu}/destroy', [UssdMenuController::class, 'destroy'])->name('ussd.menus.destroy');
     Route::post('/ussd-menus/{menu}/items', [UssdMenuController::class, 'storeItem'])->name('ussd.items.store');
     Route::post('/ussd-menus/{menu}/import-text', [UssdMenuController::class, 'importText'])->name('ussd.menus.import-text');
     Route::post('/ussd-menus/{menu}/versions', [UssdMenuController::class, 'storeSnapshot'])->name('ussd.menus.snapshot');
@@ -146,6 +147,8 @@ Route::middleware(['auth', 'active.client'])->group(function () {
         Route::get('/reports/{type}', [AdminController::class, 'exportCsv'])->name('reports.export');
 
         Route::get('/ussd-menus', [AdminController::class, 'ussdMenus'])->name('ussd-menus');
+        Route::delete('/ussd-menus-archived', [AdminController::class, 'bulkDestroyArchivedUssdMenus'])->name('ussd-menus.destroy-archived');
+        Route::delete('/ussd-menus/{menu}', [AdminController::class, 'destroyUssdMenu'])->name('ussd-menus.destroy');
 
         Route::get('/announcements', [AdminController::class, 'announcements'])->name('announcements');
         Route::post('/announcements', [AdminController::class, 'sendAnnouncement'])->name('announcements.send');

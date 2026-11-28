@@ -3,8 +3,23 @@
 
 @section('content')
 <div class="main-inner">
-    <div class="mb-6 lg:mb-8">
-        <h2 class="h2">All Client USSD Menus</h2>
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-4 lg:mb-8">
+        <div>
+            <h2 class="h2">All Client USSD Menus</h2>
+            <p class="text-sm text-n100 mt-1">Inspect active client menus or permanently clean up archived menus.</p>
+        </div>
+        @if (($archivedCount ?? 0) > 0)
+            <form method="POST" action="{{ route('admin.ussd-menus.destroy-archived') }}"
+                data-confirm="Permanently delete all {{ $archivedCount }} archived USSD menu(s) and all their menu steps and snapshots? This cannot be undone."
+                data-confirm-title="Delete All Archived Menus"
+                data-confirm-label="Delete {{ $archivedCount }} Archived">
+                @csrf
+                @method('DELETE')
+                <button type="submit" class="btn-error py-2 px-4 text-xs">
+                    <i class="las la-trash-alt"></i> Delete All Archived ({{ $archivedCount }})
+                </button>
+            </form>
+        @endif
     </div>
 
     <div class="box border border-n30">
@@ -39,7 +54,21 @@
                                 @endif
                             </td>
                             <td class="px-4 py-3 text-end">
-                                <a href="{{ route('ussd.menus.show', $menu) }}" class="btn-primary py-1.5 px-4 text-xs">Inspect / Edit</a>
+                                <div class="inline-flex items-center justify-end gap-2">
+                                    <a href="{{ route('ussd.menus.show', $menu) }}" class="btn-primary py-1.5 px-4 text-xs">Inspect / Edit</a>
+                                    @if ($menu->is_archived && ! $menu->is_active)
+                                        <form method="POST" action="{{ route('admin.ussd-menus.destroy', $menu) }}"
+                                            data-confirm="Permanently delete archived menu &ldquo;{{ $menu->menu_name }}&rdquo; ({{ $menu->items_count }} step(s)) and all its snapshots?"
+                                            data-confirm-title="Delete Archived Menu"
+                                            data-confirm-label="Delete Menu">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn-error py-1.5 px-3 text-xs">
+                                                <i class="las la-trash-alt"></i> Delete
+                                            </button>
+                                        </form>
+                                    @endif
+                                </div>
                             </td>
                         </tr>
                     @empty

@@ -25,7 +25,9 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -156,7 +158,17 @@ class AdminController extends Controller
         }
 
         $label = "{$client->name} ({$client->email})";
-        $this->deleteSingleClient($client);
+        try {
+            $this->deleteSingleClient($client);
+        } catch (\Throwable $e) {
+            Log::error('Admin single client delete failed', [
+                'client_id' => $client->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return back()->withErrors(['client' => "Could not delete {$label}: {$e->getMessage()}"]);
+        }
+
         $this->recordAudit($request, 'client.deleted', "Deleted client {$label}");
 
         return back()->with('status', "Deleted client {$label} and all associated records.");
@@ -181,9 +193,18 @@ class AdminController extends Controller
         }
 
         $deletedNames = [];
-        foreach ($targets as $target) {
-            $deletedNames[] = $target->name;
-            $this->deleteSingleClient($target);
+        try {
+            foreach ($targets as $target) {
+                $this->deleteSingleClient($target);
+                $deletedNames[] = $target->name;
+            }
+        } catch (\Throwable $e) {
+            Log::error('Admin bulk client delete failed', [
+                'client_ids' => $data['client_ids'],
+                'error' => $e->getMessage(),
+            ]);
+
+            return back()->withErrors(['client' => 'Bulk delete stopped due to database error: '.$e->getMessage()]);
         }
 
         $this->recordAudit(
@@ -197,12 +218,62 @@ class AdminController extends Controller
 
     protected function deleteSingleClient(Client $client): void
     {
-        if ($client->kyc_document_path && Storage::disk('local')->exists($client->kyc_document_path)) {
-            Storage::disk('local')->delete($client->kyc_document_path);
+        if ($client->kyc_document_path) {
+            try {
+                if (Storage::disk('local')->exists($client->kyc_document_path)) {
+                    Storage::disk('local')->delete($client->kyc_document_path);
+                }
+            } catch (\Throwable) {
+            }
         }
 
         DB::transaction(function () use ($client): void {
-            $client->transactions()->delete();
+            $clientId = (int) $client->id;
+
+            if (Schema::hasTable('admin_audit_logs')) {
+                DB::table('admin_audit_logs')->where('actor_id', $clientId)->update(['actor_id' => null]);
+                DB::table('admin_audit_logs')->where('target_client_id', $clientId)->update(['target_client_id' => null]);
+            }
+
+            if (Schema::hasTable('ussd_menu_versions')) {
+                DB::table('ussd_menu_versions')->where('created_by', $clientId)->update(['created_by' => null]);
+            }
+
+            if (Schema::hasTable('ussd_menus')) {
+                $menuIds = DB::table('ussd_menus')->where('client_id', $clientId)->pluck('id')->all();
+                UssdMenu::deleteWithRelations($menuIds);
+            }
+
+            if (Schema::hasTable('teams')) {
+                $teamIds = DB::table('teams')->where('client_id', $clientId)->pluck('id')->all();
+                if (Schema::hasTable('team_members')) {
+                    if ($teamIds !== []) {
+                        DB::table('team_members')->whereIn('team_id', $teamIds)->delete();
+                    }
+                    DB::table('team_members')->where('client_id', $clientId)->delete();
+                }
+                DB::table('teams')->where('client_id', $clientId)->delete();
+            } elseif (Schema::hasTable('team_members')) {
+                DB::table('team_members')->where('client_id', $clientId)->delete();
+            }
+
+            foreach (['api_keys', 'ussd_logs', 'sms_logs', 'airtime_logs', 'transactions'] as $childTable) {
+                if (Schema::hasTable($childTable)) {
+                    DB::table($childTable)->where('client_id', $clientId)->delete();
+                }
+            }
+
+            if (Schema::hasTable('personal_access_tokens')) {
+                DB::table('personal_access_tokens')
+                    ->where('tokenable_type', Client::class)
+                    ->where('tokenable_id', $clientId)
+                    ->delete();
+            }
+
+            if (Schema::hasTable('sessions')) {
+                DB::table('sessions')->where('user_id', $clientId)->delete();
+            }
+
             $client->delete();
         });
     }
@@ -269,7 +340,9 @@ class AdminController extends Controller
         $result = $perfex->pushInvoice(
             $client,
             $fee,
-            'Monthly USSD Channel Maintenance ('.now()->format('M Y').')'
+            'Monthly Maintenance',
+            null,
+            'USSD Monthly Maintenance Fee ('.now()->format('M Y').')'
         );
 
         $this->recordAudit($request, 'perfex.invoice_sync', "{$client->name}: {$result['message']}", $client->id);
@@ -439,8 +512,12 @@ class AdminController extends Controller
         return view('admin.logs', $data);
     }
 
-    public function liveLogs(Request $request, UssdEngineService $engine): JsonResponse
+    public function liveLogs(Request $request, UssdEngineService $engine): JsonResponse|RedirectResponse
     {
+        if (! $request->ajax() && ! $request->wantsJson()) {
+            return redirect()->route('admin.logs', $request->query());
+        }
+
         $data = $this->buildLogsData($request, $engine);
         $html = view('admin.partials._logs-table', $data)->render();
         $summary = $data['ussdSummary'];
@@ -599,19 +676,7 @@ class AdminController extends Controller
         $dateFrom = trim((string) $request->query('date_from', ''));
         $dateTo = trim((string) $request->query('date_to', ''));
 
-        $ussdBaseQuery = UssdLog::query()
-            ->with('client')
-            ->when($search !== '', function ($q) use ($search): void {
-                $q->where(function ($sub) use ($search): void {
-                    $sub->where('phone_number', 'like', "%{$search}%")
-                        ->orWhere('session_id', 'like', "%{$search}%")
-                        ->orWhere('service_code', 'like', "%{$search}%")
-                        ->orWhere('gateway_error', 'like', "%{$search}%")
-                        ->orWhereHas('client', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
-                });
-            })
-            ->when($dateFrom !== '', fn ($q) => $q->where('created_at', '>=', "{$dateFrom} 00:00:00"))
-            ->when($dateTo !== '', fn ($q) => $q->where('created_at', '<=', "{$dateTo} 23:59:59"));
+        $ussdBaseQuery = $this->buildFilteredUssdQuery($search, $statusFilter, $dateFrom, $dateTo);
 
         $filteredSummaryQuery = (clone $ussdBaseQuery)->setEagerLoads([]);
         $this->applyUssdStatusFilter($ussdBaseQuery, $statusFilter);
@@ -619,6 +684,7 @@ class AdminController extends Controller
         $ussdLogs = (clone $ussdBaseQuery)
             ->orderByDesc('id')
             ->paginate(30)
+            ->withPath(route('admin.logs'))
             ->withQueryString();
 
         $ussdLogs->getCollection()->transform(function (UssdLog $log) use ($engine) {
@@ -686,6 +752,23 @@ class AdminController extends Controller
         );
     }
 
+    protected function buildFilteredUssdQuery(string $search, string $statusFilter, string $dateFrom, string $dateTo)
+    {
+        return UssdLog::query()
+            ->with('client')
+            ->when($search !== '', function ($q) use ($search): void {
+                $q->where(function ($sub) use ($search): void {
+                    $sub->where('phone_number', 'like', "%{$search}%")
+                        ->orWhere('session_id', 'like', "%{$search}%")
+                        ->orWhere('service_code', 'like', "%{$search}%")
+                        ->orWhere('gateway_error', 'like', "%{$search}%")
+                        ->orWhereHas('client', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
+                });
+            })
+            ->when($dateFrom !== '', fn ($q) => $q->where('created_at', '>=', "{$dateFrom} 00:00:00"))
+            ->when($dateTo !== '', fn ($q) => $q->where('created_at', '<=', "{$dateTo} 23:59:59"));
+    }
+
     protected function applyUssdStatusFilter($query, string $statusFilter): void
     {
         match ($statusFilter) {
@@ -734,15 +817,71 @@ class AdminController extends Controller
         return back()->with('status', "Replayed webhook #{$webhookLog->id} ({$outcome}).");
     }
 
-    public function exportCsv(Request $request, string $type): StreamedResponse
+    public function exportCsv(Request $request, string $type, UssdEngineService $engine): StreamedResponse
     {
+        if ($type === 'ussd') {
+            $search = trim((string) $request->query('q', ''));
+            $statusFilter = trim((string) $request->query('status', 'all'));
+            $dateFrom = trim((string) ($request->query('date_from', $request->query('start_date', '')) ?? ''));
+            $dateTo = trim((string) ($request->query('date_to', $request->query('end_date', '')) ?? ''));
+
+            $query = $this->buildFilteredUssdQuery($search, $statusFilter, $dateFrom, $dateTo);
+            $this->applyUssdStatusFilter($query, $statusFilter);
+
+            $hasFilters = $search !== '' || $statusFilter !== 'all' || $dateFrom !== '' || $dateTo !== '';
+            $rows = $query->orderByDesc('id')->limit($hasFilters ? 10000 : 5000)->get();
+
+            $suffix = $statusFilter !== 'all' && $statusFilter !== '' ? "_{$statusFilter}" : '';
+            $filename = "admin_ussd{$suffix}_report_".now()->format('Ymd_His').'.csv';
+
+            return response()->streamDownload(function () use ($rows, $engine): void {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, [
+                    'Date',
+                    'Session Id',
+                    'Client',
+                    'Service Code',
+                    'Phone Number',
+                    'Network',
+                    'Hops',
+                    'Duration',
+                    'Billed (NGN)',
+                    'Cost',
+                    'Estimated AT Cost (NGN)',
+                    'Status',
+                    'Error Message',
+                ]);
+
+                foreach ($rows as $row) {
+                    $upstream = (float) ($row->upstream_cost ?? 0);
+                    $estimated = $engine->estimateAtUpstreamCost('', (string) ($row->network_name ?: $row->phone_number));
+                    fputcsv($out, [
+                        optional($row->created_at)->format('Y-m-d H:i:s') ?? '',
+                        (string) ($row->session_id ?? ''),
+                        (string) ($row->client?->name ?? 'Unknown'),
+                        (string) ($row->service_code ?? ''),
+                        (string) ($row->phone_number ?? ''),
+                        (string) ($row->network_name ?? ''),
+                        (int) ($row->hops ?? 1),
+                        $row->duration_ms !== null ? round($row->duration_ms / 1000).'s' : '',
+                        number_format($row->effectiveBilled(), 2, '.', ''),
+                        ($upstream > 0 || $row->reconciled_at) ? 'NGN '.number_format($upstream, 4, '.', '') : '',
+                        $estimated !== null ? number_format($estimated, 2, '.', '') : '',
+                        (string) ($row->status ?? ''),
+                        (string) ($row->gateway_error ?? ''),
+                    ]);
+                }
+
+                fclose($out);
+            }, $filename, ['Content-Type' => 'text/csv']);
+        }
+
         $startDate = $request->query('start_date');
         $endDate = $request->query('end_date');
 
         $query = match ($type) {
             'sms' => SmsLog::query(),
             'airtime' => AirtimeLog::query(),
-            'ussd' => UssdLog::query(),
             default => abort(404),
         };
 
@@ -760,7 +899,11 @@ class AdminController extends Controller
             if ($rows->isNotEmpty()) {
                 fputcsv($out, array_keys($rows->first()->toArray()));
                 foreach ($rows as $row) {
-                    fputcsv($out, array_values($row->toArray()));
+                    $vals = array_map(
+                        fn ($v) => is_array($v) ? json_encode($v) : $v,
+                        array_values($row->toArray())
+                    );
+                    fputcsv($out, $vals);
                 }
             } else {
                 fputcsv($out, ['No records found']);
@@ -777,7 +920,45 @@ class AdminController extends Controller
             ->orderByDesc('id')
             ->get();
 
-        return view('admin.ussd-menus', compact('menus'));
+        $archivedCount = $menus->where('is_archived', true)->where('is_active', false)->count();
+
+        return view('admin.ussd-menus', compact('menus', 'archivedCount'));
+    }
+
+    public function destroyUssdMenu(Request $request, UssdMenu $menu): RedirectResponse
+    {
+        if ($menu->is_active) {
+            return back()->withErrors(['menu' => "Menu \"{$menu->menu_name}\" is currently active and cannot be deleted."]);
+        }
+
+        if (! $menu->is_archived) {
+            return back()->withErrors(['menu' => "Only archived menus can be deleted. Archive \"{$menu->menu_name}\" first."]);
+        }
+
+        $name = $menu->menu_name;
+        $clientId = $menu->client_id;
+        UssdMenu::deleteWithRelations([$menu->id]);
+        $this->recordAudit($request, 'menu.deleted', "Deleted archived USSD menu #{$menu->id} ({$name})", $clientId);
+
+        return back()->with('status', "Deleted archived menu \"{$name}\".");
+    }
+
+    public function bulkDestroyArchivedUssdMenus(Request $request): RedirectResponse
+    {
+        $ids = UssdMenu::query()
+            ->where('is_archived', true)
+            ->where(fn ($q) => $q->where('is_active', false)->orWhereNull('is_active'))
+            ->pluck('id')
+            ->all();
+
+        if ($ids === []) {
+            return back()->withErrors(['menu' => 'No archived inactive menus found to delete.']);
+        }
+
+        $deleted = UssdMenu::deleteWithRelations($ids);
+        $this->recordAudit($request, 'menu.bulk_deleted_archived', "Deleted {$deleted} archived USSD menu(s)");
+
+        return back()->with('status', "Deleted {$deleted} archived USSD menu(s).");
     }
 
     public function announcements(): View

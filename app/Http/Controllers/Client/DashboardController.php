@@ -9,6 +9,7 @@ use App\Models\Transaction;
 use App\Models\UssdLog;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -21,8 +22,12 @@ class DashboardController extends Controller
         return view('client.dashboard', $data);
     }
 
-    public function live(Request $request): JsonResponse
+    public function live(Request $request): JsonResponse|RedirectResponse
     {
+        if (! $request->ajax() && ! $request->wantsJson()) {
+            return redirect()->route('dashboard');
+        }
+
         $data = $this->buildDashboardData($request->user());
         $recentUssdHtml = view('client.partials._dashboard-ussd-rows', [
             'recentUssdLogs' => $data['recentUssdLogs'],

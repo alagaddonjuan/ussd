@@ -14,7 +14,7 @@
 
 @yield('page-modal')
 
-<div id="customizer-container" class="z-[60] w-full"></div>
+@include('partials._confirm-modal')
 
 @stack('page-js')
 

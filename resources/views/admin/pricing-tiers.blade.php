@@ -64,7 +64,10 @@
                             <span class="text-xs text-n100">{{ $tier->clients_count }} assigned client(s) · SMS &amp; Airtime stay 1x</span>
                         </div>
                         @if ($tier->clients_count === 0)
-                            <form method="POST" action="{{ route('admin.pricing-tiers.destroy', $tier) }}" onsubmit="return confirm('Delete this pricing tier?')">
+                            <form method="POST" action="{{ route('admin.pricing-tiers.destroy', $tier) }}"
+                                data-confirm="Delete pricing tier &ldquo;{{ $tier->tier_name }}&rdquo;?"
+                                data-confirm-title="Delete Pricing Tier"
+                                data-confirm-label="Delete Tier">
                                 @csrf
                                 @method('DELETE')
                                 <button type="submit" class="btn-error py-1 px-3 text-xs">Delete</button>

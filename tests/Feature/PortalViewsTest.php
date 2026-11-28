@@ -119,9 +119,16 @@ class PortalViewsTest extends TestCase
 
         // Admin portal routes
         $this->actingAs($admin)->get('/admin/dashboard')->assertOk();
-        $this->actingAs($admin)->get('/admin/clients')->assertOk();
+        $this->actingAs($admin)->get('/admin/clients')
+            ->assertOk()
+            ->assertSee('q4-favicon.png', false)
+            ->assertSee('q4-confirm-modal', false)
+            ->assertDontSee('customizer-container', false)
+            ->assertDontSee('return confirm(', false);
         $this->actingAs($admin)->get('/admin/pricing-tiers')->assertOk();
-        $this->actingAs($admin)->get('/admin/logs')->assertOk();
+        $this->actingAs($admin)->get('/admin/logs')
+            ->assertOk()
+            ->assertSee('Download Filtered CSV', false);
         $this->actingAs($admin)->get('/admin/logs?tab=webhooks')->assertOk();
         $this->actingAs($admin)->get('/admin/logs?tab=audit')->assertOk();
         $this->actingAs($admin)->get('/admin/ussd-menus')->assertOk();

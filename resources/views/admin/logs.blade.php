@@ -31,7 +31,9 @@
                 </button>
             </div>
 
-            <a href="{{ route('admin.reports.export', 'ussd') }}" class="btn-outline py-2 px-4 text-xs"><i class="las la-download"></i> USSD CSV</a>
+            <a id="admin-ussd-export-header-btn"
+                href="{{ route('admin.reports.export', array_merge(['type' => 'ussd'], request()->only(['q', 'status', 'date_from', 'date_to']))) }}"
+                class="btn-outline py-2 px-4 text-xs"><i class="las la-download"></i> USSD CSV</a>
             <a href="{{ route('admin.reports.export', 'sms') }}" class="btn-outline py-2 px-4 text-xs"><i class="las la-download"></i> SMS CSV</a>
             <a href="{{ route('admin.reports.export', 'airtime') }}" class="btn-outline py-2 px-4 text-xs"><i class="las la-download"></i> Airtime CSV</a>
         </div>
@@ -178,7 +180,10 @@
                                 <i class="las la-search"></i> Preview &amp; Compare
                             </button>
                             <button type="submit" name="action" value="apply" class="btn-secondary py-2 px-5 text-xs"
-                                onclick="return confirm('This will backfill missing sessions, update mismatched costs, and debit client wallets for any unbilled amounts. Continue?')">
+                                data-confirm="This will backfill missing sessions, update mismatched costs, and debit client wallets for any unbilled amounts. Continue?"
+                                data-confirm-title="Reconcile & Charge Sessions"
+                                data-confirm-label="Apply Reconciliation"
+                                data-confirm-tone="primary">
                                 <i class="las la-check-double"></i> Reconcile &amp; Charge Missing / Mismatched
                             </button>
                         </div>
@@ -223,7 +228,10 @@
                                 Found {{ $t['missing_local'] }} missing session(s) and {{ $t['mismatch'] }} cost mismatch(es) totaling ₦{{ number_format($t['unbilled_delta'], 2) }} unbilled.
                             </span>
                             <button type="submit" class="btn-primary py-1.5 px-4 text-xs"
-                                onclick="return confirm('Apply reconciliation and charge client wallets for missing/mismatched sessions?')">
+                                data-confirm="Apply reconciliation and charge client wallets for missing/mismatched sessions?"
+                                data-confirm-title="Apply AT Reconciliation"
+                                data-confirm-label="Apply & Charge All"
+                                data-confirm-tone="primary">
                                 Apply &amp; Charge All
                             </button>
                         </form>
@@ -322,6 +330,16 @@
                     </div>
                     <div class="col-span-6 md:col-span-1 flex gap-1.5">
                         <button type="submit" class="btn-primary py-2 px-3 text-xs w-full justify-center">Go</button>
+                    </div>
+                    <div class="col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                        <span class="text-n100">
+                            Tip: Filter (e.g. <strong>Awaiting / Unreconciled AT Event</strong>) and download the exact matching CSV to compare or upload in <strong>Verify vs AT (CSV)</strong>.
+                        </span>
+                        <a id="admin-ussd-export-filter-btn"
+                            href="{{ route('admin.reports.export', array_merge(['type' => 'ussd'], request()->only(['q', 'status', 'date_from', 'date_to']))) }}"
+                            class="btn-outline py-1.5 px-3 text-xs">
+                            <i class="las la-file-csv"></i> Download Filtered CSV
+                        </a>
                     </div>
                 </form>
             @endif
@@ -516,6 +534,30 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     refreshBtn && refreshBtn.addEventListener('click', fetchLiveLogs);
+
+    const filterForm = document.getElementById('ussd-filter-form');
+    const baseExportUrl = @json(route('admin.reports.export', 'ussd'));
+    const exportLinks = [
+        document.getElementById('admin-ussd-export-header-btn'),
+        document.getElementById('admin-ussd-export-filter-btn'),
+    ];
+    function syncExportLinks() {
+        if (!filterForm) return;
+        const params = new URLSearchParams();
+        ['q', 'status', 'date_from', 'date_to'].forEach((name) => {
+            const input = filterForm.querySelector(`[name="${name}"]`);
+            if (input && input.value.trim() !== '') {
+                params.set(name, input.value.trim());
+            }
+        });
+        const qs = params.toString();
+        const nextUrl = qs ? `${baseExportUrl}?${qs}` : baseExportUrl;
+        exportLinks.forEach((link) => { if (link) link.href = nextUrl; });
+    }
+    if (filterForm) {
+        filterForm.addEventListener('input', syncExportLinks);
+        filterForm.addEventListener('change', syncExportLinks);
+    }
 
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden && intervalSelect && parseInt(intervalSelect.value || '0', 10) > 0) {

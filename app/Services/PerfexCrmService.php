@@ -246,30 +246,40 @@ class PerfexCrmService
         }
 
         $rate = round($amount, 2);
-        $invoiceNumber = $this->nextInvoiceNumber();
-        $paymentMode = (string) config('services.perfex.payment_mode', '1');
+        $configuredPrefix = trim((string) config('services.perfex.api_prefix', ''), '/');
+        $invoiceNumber = str_contains($configuredPrefix, 'q4i_api') ? 0 : $this->nextInvoiceNumber();
+        $paymentMode = trim((string) config('services.perfex.payment_mode', ''));
+        $applyVat = (bool) config('services.perfex.apply_vat', true);
+        $taxInclusive = strtolower(trim((string) config('services.perfex.vat_mode', 'inclusive'))) !== 'exclusive';
 
         $invoicePayload = [
             'clientid' => $customerResult['customer_id'],
-            'number' => $invoiceNumber,
             'date' => now()->format('Y-m-d'),
             'duedate' => now()->addDays(7)->format('Y-m-d'),
             'currency' => (int) config('services.perfex.currency_id', 1),
             'subtotal' => $rate,
             'total' => $rate,
+            'show_quantity_as' => 1,
+            'include_shipping' => 1,
+            'show_shipping_on_invoice' => 1,
+            'apply_vat' => $applyVat ? 1 : 0,
+            'tax_inclusive' => $taxInclusive ? 1 : 0,
             'billing_street' => 'Nigeria',
-            'allowed_payment_modes' => [$paymentMode],
+            'allowed_payment_modes' => $paymentMode !== '' ? [$paymentMode] : [],
             'newitems' => [
                 [
                     'description' => $description,
-                    'long_description' => $longDescription ?: ('Q4I USSD & Comms Portal • Account: '.$client->email),
+                    'long_description' => $longDescription ?: 'USSD Monthly Maintenance Fee',
                     'qty' => 1,
                     'rate' => $rate,
-                    'unit' => 'cycle',
+                    'unit' => '',
                 ],
             ],
-            'clientnote' => 'Thank you for choosing Q4 International Ltd (ussd.q4iltd.com).',
         ];
+
+        if ($invoiceNumber > 0) {
+            $invoicePayload['number'] = $invoiceNumber;
+        }
 
         try {
             $response = $this->requestPerfex('POST', 'invoices', $invoicePayload);
@@ -372,7 +382,8 @@ class PerfexCrmService
                 $maxNum = 0;
                 foreach ($rows as $row) {
                     $n = (int) ($row['number'] ?? 0);
-                    if ($n > $maxNum) {
+                    // Ignore historical outlier sequence numbers (e.g. 1000000001)
+                    if ($n > $maxNum && $n < 100000000) {
                         $maxNum = $n;
                     }
                 }
@@ -383,7 +394,7 @@ class PerfexCrmService
         } catch (\Throwable) {
         }
 
-        return (int) substr((string) now()->timestamp, -6);
+        return 0;
     }
 
     /**

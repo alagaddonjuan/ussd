@@ -82,7 +82,11 @@
                         </div>
                         <div class="col-span-12 md:col-span-4">
                             <button type="submit" class="btn-primary w-full justify-center py-2.5 text-xs"
-                                onclick="return document.getElementById('import-mode').value !== 'replace' || confirm('Replace existing steps in this menu with the parsed text outline?')">
+                                data-confirm="Replace existing steps in this menu with the parsed text outline?"
+                                data-confirm-title="Replace Menu Steps"
+                                data-confirm-label="Replace Menu"
+                                data-confirm-tone="primary"
+                                data-confirm-if-select="#import-mode=replace">
                                 <i class="las la-bolt"></i> Build Menu from Text
                             </button>
                         </div>
@@ -170,7 +174,10 @@
                                     <p class="text-[11px] text-n100">{{ optional($ver->created_at)->format('M d, Y H:i') }}</p>
                                 </div>
                                 <form method="POST" action="{{ route('ussd.menus.restore', [$menu, $ver]) }}"
-                                    onsubmit="return confirm('Restore menu steps back to v{{ $ver->version_number }}? Current menu will be backed up first.')">
+                                    data-confirm="Restore menu steps back to v{{ $ver->version_number }}? Current menu will be backed up first."
+                                    data-confirm-title="Restore Menu Version"
+                                    data-confirm-label="Restore Version"
+                                    data-confirm-tone="primary">
                                     @csrf
                                     <button type="submit" class="btn-outline py-1 px-3 text-xs">
                                         <i class="las la-history"></i> Restore

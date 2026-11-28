@@ -203,6 +203,8 @@ class Api extends App_Controller
 
         $this->load->model('invoices_model');
 
+        $latestInvoice = $this->db->order_by('id', 'DESC')->limit(1)->get(db_prefix().'invoices')->row_array();
+
         $currencyId = (int) ($input['currency'] ?? 0);
         if (! $this->currencyExists($currencyId)) {
             $currencyId = ! empty($client['default_currency'])
@@ -210,22 +212,89 @@ class Api extends App_Controller
                 : $this->resolveDefaultCurrencyId();
         }
 
-        $number = (int) ($input['number'] ?? 0);
-        if ($number <= 0) {
-            $number = $this->resolveNextInvoiceNumber();
-        }
+        $requestedNumber = (int) ($input['number'] ?? 0);
+        $number = ($requestedNumber > 0 && $requestedNumber < 100000000 && ! $this->invoiceNumberExists($requestedNumber))
+            ? $requestedNumber
+            : $this->resolveNextInvoiceNumber();
 
         $paymentModes = $input['allowed_payment_modes'] ?? [];
         if (! is_array($paymentModes) || empty($paymentModes)) {
-            $paymentModes = $this->resolveActivePaymentModes();
+            $paymentModes = $this->resolveActivePaymentModes($latestInvoice);
+        } else {
+            $paymentModes = array_values(array_filter(array_map('strval', $paymentModes), function ($v) {
+                return $v !== '';
+            }));
+            if (empty($paymentModes)) {
+                $paymentModes = $this->resolveActivePaymentModes($latestInvoice);
+            }
         }
 
-        $subtotal = isset($input['subtotal']) && is_numeric($input['subtotal'])
-            ? (float) $input['subtotal']
-            : round($computedTotal, 2);
-        $total = isset($input['total']) && is_numeric($input['total'])
-            ? (float) $input['total']
-            : round($computedTotal, 2);
+        $applyVat = ! isset($input['apply_vat']) || filter_var($input['apply_vat'], FILTER_VALIDATE_BOOLEAN);
+        $taxInclusive = ! isset($input['tax_inclusive']) || filter_var($input['tax_inclusive'], FILTER_VALIDATE_BOOLEAN);
+        $vatTax = $applyVat ? $this->resolveVatTax($latestInvoice) : null;
+
+        $netSubtotal = 0.0;
+        $grossTotal = 0.0;
+        foreach ($items as $k => $item) {
+            $qty = (float) $item['qty'];
+            $inputRate = (float) $item['rate'];
+
+            if ($vatTax && $vatTax['rate'] > 0) {
+                if ($taxInclusive) {
+                    $lineGross = round($qty * $inputRate, 2);
+                    $netRate = round($inputRate / (1 + ($vatTax['rate'] / 100)), 2);
+                    $items[$k]['rate'] = $netRate;
+                    $netSubtotal += round($qty * $netRate, 2);
+                    $grossTotal += $lineGross;
+                } else {
+                    $netSubtotal += round($qty * $inputRate, 2);
+                    $grossTotal += round(($qty * $inputRate) * (1 + ($vatTax['rate'] / 100)), 2);
+                }
+                $items[$k]['taxname'] = [$vatTax['taxname']];
+            } else {
+                $lineTotal = round($qty * $inputRate, 2);
+                $netSubtotal += $lineTotal;
+                $grossTotal += $lineTotal;
+            }
+        }
+
+        $subtotal = round($netSubtotal, 2);
+        $totalTax = $vatTax ? round(max(0, $grossTotal - $subtotal), 2) : 0.0;
+        $total = round($subtotal + $totalTax, 2);
+
+        $saleAgent = (int) ($input['sale_agent'] ?? 0);
+        if ($saleAgent <= 0) {
+            $saleAgent = $this->resolveSaleAgent($latestInvoice);
+        }
+
+        $projectId = (int) ($input['project_id'] ?? 0);
+        if ($projectId <= 0) {
+            $projectId = $this->resolveClientProjectId($clientId);
+        }
+
+        $clientNote = trim((string) ($input['clientnote'] ?? ''));
+        if ($clientNote === '') {
+            $clientNote = (string) (get_option('predefined_clientnote_invoice')
+                ?: ($latestInvoice['clientnote'] ?? 'Thank you for doing business with Q4 International. We appreciate your partnership and look forward to serving you.'));
+        }
+
+        $terms = trim((string) ($input['terms'] ?? ''));
+        if ($terms === '') {
+            $terms = (string) (get_option('predefined_terms_invoice')
+                ?: ($latestInvoice['terms'] ?? 'Payment should be made within the stipulated payment period. Please ensure that all payments are made through approved company payment channels. For enquiries or payment clarification, kindly contact the Finance Department.'));
+        }
+
+        $billingStreet = (string) ($client['billing_street'] ?: $client['address'] ?: ($input['billing_street'] ?? 'Nigeria'));
+        $billingCity = (string) ($client['billing_city'] ?: $client['city'] ?: '');
+        $billingState = (string) ($client['billing_state'] ?: $client['state'] ?: '');
+        $billingZip = (string) ($client['billing_zip'] ?: $client['zip'] ?: '');
+        $billingCountry = (int) ($client['billing_country'] ?: $client['country'] ?: 160);
+
+        $shippingStreet = (string) ($client['shipping_street'] ?: $billingStreet);
+        $shippingCity = (string) ($client['shipping_city'] ?: $billingCity);
+        $shippingState = (string) ($client['shipping_state'] ?: $billingState);
+        $shippingZip = (string) ($client['shipping_zip'] ?: $billingZip);
+        $shippingCountry = (int) ($client['shipping_country'] ?: $billingCountry);
 
         $invoiceData = [
             'clientid' => $clientId,
@@ -233,19 +302,34 @@ class Api extends App_Controller
             'date' => (string) ($input['date'] ?? date('Y-m-d')),
             'duedate' => (string) ($input['duedate'] ?? date('Y-m-d', strtotime('+7 days'))),
             'currency' => $currencyId,
+            'sale_agent' => $saleAgent,
+            'show_quantity_as' => (int) ($input['show_quantity_as'] ?? 1),
             'subtotal' => $subtotal,
+            'total_tax' => $totalTax,
             'total' => $total,
             'adjustment' => 0,
             'discount_type' => '',
             'allowed_payment_modes' => $paymentModes,
-            'billing_street' => (string) ($client['billing_street'] ?: $client['address'] ?: ($input['billing_street'] ?? 'Nigeria')),
-            'billing_city' => (string) ($client['billing_city'] ?: $client['city'] ?: ''),
-            'billing_state' => (string) ($client['billing_state'] ?: $client['state'] ?: ''),
-            'billing_zip' => (string) ($client['billing_zip'] ?: $client['zip'] ?: ''),
-            'billing_country' => (int) ($client['billing_country'] ?: $client['country'] ?: 160),
-            'clientnote' => (string) ($input['clientnote'] ?? ''),
+            'billing_street' => $billingStreet,
+            'billing_city' => $billingCity,
+            'billing_state' => $billingState,
+            'billing_zip' => $billingZip,
+            'billing_country' => $billingCountry,
+            'include_shipping' => 1,
+            'show_shipping_on_invoice' => 1,
+            'shipping_street' => $shippingStreet,
+            'shipping_city' => $shippingCity,
+            'shipping_state' => $shippingState,
+            'shipping_zip' => $shippingZip,
+            'shipping_country' => $shippingCountry,
+            'clientnote' => $clientNote,
+            'terms' => $terms,
             'newitems' => $items,
         ];
+
+        if ($projectId > 0) {
+            $invoiceData['project_id'] = $projectId;
+        }
 
         $invoiceId = $this->invoices_model->add($invoiceData);
         if (! $invoiceId) {
@@ -318,25 +402,155 @@ class Api extends App_Controller
         return $this->db->where('id', $id)->count_all_results(db_prefix().'currencies') > 0;
     }
 
+    protected function invoiceNumberExists($number)
+    {
+        return $this->db->where('number', (int) $number)->count_all_results(db_prefix().'invoices') > 0;
+    }
+
     protected function resolveNextInvoiceNumber()
     {
         $opt = (int) get_option('next_invoice_number');
-        $maxRow = $this->db->select_max('number')->get(db_prefix().'invoices')->row_array();
+        if ($opt > 0 && $opt < 100000000) {
+            while ($this->invoiceNumberExists($opt)) {
+                $opt++;
+            }
+
+            return $opt;
+        }
+
+        $maxRow = $this->db
+            ->select_max('number')
+            ->where('number <', 100000000)
+            ->get(db_prefix().'invoices')
+            ->row_array();
         $maxExisting = (int) ($maxRow['number'] ?? 0);
 
-        return max($opt, $maxExisting + 1, 1);
+        return max($maxExisting + 1, 1);
     }
 
-    protected function resolveActivePaymentModes()
+    protected function resolveActivePaymentModes($latestInvoice = null)
     {
-        $modes = $this->db->where('active', 1)->get(db_prefix().'payment_modes')->result_array();
+        if (is_array($latestInvoice) && ! empty($latestInvoice['allowed_payment_modes'])) {
+            $raw = $latestInvoice['allowed_payment_modes'];
+            $unserialized = is_string($raw) ? @unserialize($raw) : $raw;
+            if (is_array($unserialized) && ! empty($unserialized)) {
+                return array_values(array_map('strval', $unserialized));
+            }
+        }
+
+        $this->db->where('active', 1);
+        if ($this->db->field_exists('expenses_only', db_prefix().'payment_modes')) {
+            $this->db->where('expenses_only', 0);
+        }
+        $modes = $this->db->get(db_prefix().'payment_modes')->result_array();
         if (! empty($modes)) {
+            $defaults = array_values(array_filter($modes, function ($m) {
+                return (int) ($m['selected_by_default'] ?? 0) === 1;
+            }));
+            $chosen = ! empty($defaults) ? $defaults : $modes;
+
             return array_map(function ($m) {
                 return (string) $m['id'];
-            }, $modes);
+            }, $chosen);
         }
 
         return ['1'];
+    }
+
+    protected function resolveVatTax($latestInvoice = null)
+    {
+        if (is_array($latestInvoice) && ! empty($latestInvoice['id']) && $this->db->table_exists(db_prefix().'item_tax')) {
+            $itemTax = $this->db
+                ->where('rel_id', (int) $latestInvoice['id'])
+                ->where('rel_type', 'invoice')
+                ->limit(1)
+                ->get(db_prefix().'item_tax')
+                ->row_array();
+            if ($itemTax && (float) ($itemTax['taxrate'] ?? 0) > 0) {
+                $rate = (float) $itemTax['taxrate'];
+                $name = trim((string) $itemTax['taxname']);
+
+                return [
+                    'name' => $name,
+                    'rate' => $rate,
+                    'taxname' => $name.'|'.$itemTax['taxrate'],
+                ];
+            }
+        }
+
+        if (! $this->db->table_exists(db_prefix().'taxes')) {
+            return null;
+        }
+
+        $vat = $this->db
+            ->where('LOWER(name) LIKE', '%vat%')
+            ->limit(1)
+            ->get(db_prefix().'taxes')
+            ->row_array();
+        if (! $vat) {
+            $vat = $this->db
+                ->where('taxrate >', 0)
+                ->limit(1)
+                ->get(db_prefix().'taxes')
+                ->row_array();
+        }
+        if ($vat && (float) ($vat['taxrate'] ?? 0) > 0) {
+            return [
+                'name' => (string) $vat['name'],
+                'rate' => (float) $vat['taxrate'],
+                'taxname' => $vat['name'].'|'.$vat['taxrate'],
+            ];
+        }
+
+        return null;
+    }
+
+    protected function resolveSaleAgent($latestInvoice = null)
+    {
+        if (is_array($latestInvoice) && ! empty($latestInvoice['sale_agent'])) {
+            return (int) $latestInvoice['sale_agent'];
+        }
+
+        if (! $this->db->table_exists(db_prefix().'staff')) {
+            return 0;
+        }
+
+        $staff = $this->db
+            ->where('active', 1)
+            ->order_by('admin', 'DESC')
+            ->order_by('staffid', 'ASC')
+            ->limit(1)
+            ->get(db_prefix().'staff')
+            ->row_array();
+
+        return $staff ? (int) $staff['staffid'] : 0;
+    }
+
+    protected function resolveClientProjectId($clientId)
+    {
+        if (! $this->db->table_exists(db_prefix().'projects')) {
+            return 0;
+        }
+
+        $ussdProj = $this->db
+            ->where('clientid', (int) $clientId)
+            ->where('LOWER(name) LIKE', '%ussd%')
+            ->order_by('id', 'DESC')
+            ->limit(1)
+            ->get(db_prefix().'projects')
+            ->row_array();
+        if ($ussdProj) {
+            return (int) $ussdProj['id'];
+        }
+
+        $latestProj = $this->db
+            ->where('clientid', (int) $clientId)
+            ->order_by('id', 'DESC')
+            ->limit(1)
+            ->get(db_prefix().'projects')
+            ->row_array();
+
+        return $latestProj ? (int) $latestProj['id'] : 0;
     }
 
     protected function jsonResponse($data, $statusCode = 200)

@@ -64,7 +64,10 @@
                                                 <button type="submit" class="btn-outline py-1.5 px-3 text-xs">Set Active</button>
                                             </form>
                                         @endif
-                                        <form method="POST" action="{{ route('ussd.menus.archive', $menu) }}" onsubmit="return confirm('Archive this menu?')">
+                                        <form method="POST" action="{{ route('ussd.menus.archive', $menu) }}"
+                                            data-confirm="Archive menu &ldquo;{{ $menu->menu_name }}&rdquo;? You can still restore or permanently delete it later."
+                                            data-confirm-title="Archive USSD Menu"
+                                            data-confirm-label="Archive Menu">
                                             @csrf
                                             @method('DELETE')
                                             <button type="submit" class="btn-error py-1.5 px-3 text-xs">Archive</button>
@@ -82,6 +85,54 @@
             </div>
         </div>
     </div>
+
+    @if (isset($archivedMenus) && $archivedMenus->isNotEmpty())
+        <div class="box border border-n30 mb-6">
+            <h4 class="h4 bb-dashed pb-4 mb-4">Archived Menus ({{ $archivedMenus->count() }})</h4>
+            <div class="overflow-x-auto">
+                <table class="w-full whitespace-nowrap text-sm">
+                    <thead>
+                        <tr class="bg-secondary/5">
+                            <th class="px-4 py-3 text-start">Menu Name</th>
+                            <th class="px-4 py-3 text-start">Steps</th>
+                            <th class="px-4 py-3 text-start">Status</th>
+                            <th class="px-4 py-3 text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach ($archivedMenus as $archived)
+                            <tr class="even:bg-secondary/5">
+                                <td class="px-4 py-3 font-medium text-n100">{{ $archived->menu_name }}</td>
+                                <td class="px-4 py-3">{{ $archived->items_count }} step(s)</td>
+                                <td class="px-4 py-3">
+                                    <span class="rounded-full bg-n30 px-3 py-1 text-xs font-medium">Archived</span>
+                                </td>
+                                <td class="px-4 py-3">
+                                    <div class="flex items-center justify-end gap-2">
+                                        <a href="{{ route('ussd.menus.show', $archived) }}" class="btn-outline py-1.5 px-3 text-xs">View</a>
+                                        <form method="POST" action="{{ route('ussd.menus.activate', $archived) }}">
+                                            @csrf
+                                            <button type="submit" class="btn-secondary py-1.5 px-3 text-xs">Restore &amp; Activate</button>
+                                        </form>
+                                        <form method="POST" action="{{ route('ussd.menus.destroy', $archived) }}"
+                                            data-confirm="Permanently delete archived menu &ldquo;{{ $archived->menu_name }}&rdquo; and all its steps? This cannot be undone."
+                                            data-confirm-title="Delete Archived Menu"
+                                            data-confirm-label="Delete Permanently">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn-error py-1.5 px-3 text-xs">
+                                                <i class="las la-trash-alt"></i> Delete
+                                            </button>
+                                        </form>
+                                    </div>
+                                </td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    @endif
 
     <div class="box border border-n30">
         <div class="bb-dashed pb-4 mb-4 flex flex-wrap items-center justify-between gap-3">

@@ -56,7 +56,9 @@ return [
         'api_token' => env('PERFEX_API_TOKEN'),
         'api_prefix' => trim((string) env('PERFEX_API_PREFIX', ''), '/'),
         'currency_id' => (int) env('PERFEX_CURRENCY_ID', 1),
-        'payment_mode' => (string) env('PERFEX_PAYMENT_MODE', '1'),
+        'payment_mode' => trim((string) env('PERFEX_PAYMENT_MODE', '')),
+        'apply_vat' => filter_var(env('PERFEX_APPLY_VAT', true), FILTER_VALIDATE_BOOLEAN),
+        'vat_mode' => strtolower(trim((string) env('PERFEX_VAT_MODE', 'inclusive'))),
         'auto_sync_invoices' => (bool) env('PERFEX_AUTO_SYNC', false),
     ],
 

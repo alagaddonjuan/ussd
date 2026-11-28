@@ -29,17 +29,28 @@ class UssdMenuController extends Controller
             ->orderByDesc('id')
             ->get();
 
+        $archivedMenus = UssdMenu::query()
+            ->withCount('items')
+            ->where('client_id', $client->id)
+            ->where('is_archived', true)
+            ->orderByDesc('id')
+            ->get();
+
         $ussdLogs = UssdLog::query()
             ->where('client_id', $client->id)
             ->orderByDesc('id')
             ->limit(25)
             ->get();
 
-        return view('client.ussd-menus', compact('client', 'menus', 'ussdLogs'));
+        return view('client.ussd-menus', compact('client', 'menus', 'archivedMenus', 'ussdLogs'));
     }
 
-    public function liveLogs(Request $request): JsonResponse
+    public function liveLogs(Request $request): JsonResponse|RedirectResponse
     {
+        if (! $request->ajax() && ! $request->wantsJson()) {
+            return redirect()->route('ussd.menus.index');
+        }
+
         $client = $request->user();
         $ussdLogs = UssdLog::query()
             ->where('client_id', $client->id)
@@ -251,6 +262,25 @@ class UssdMenuController extends Controller
 
         return redirect()->route('ussd.menus.index')
             ->with('status', "Menu \"{$menu->menu_name}\" archived.");
+    }
+
+    public function destroy(Request $request, UssdMenu $menu): RedirectResponse
+    {
+        $this->authorizeMenu($request, $menu);
+
+        if ($menu->is_active) {
+            return back()->withErrors(['menu' => "Menu \"{$menu->menu_name}\" is active. Deactivate or archive it before deleting."]);
+        }
+
+        if (! $menu->is_archived) {
+            return back()->withErrors(['menu' => 'Only archived menus can be permanently deleted. Archive this menu first.']);
+        }
+
+        $name = $menu->menu_name;
+        UssdMenu::deleteWithRelations([$menu->id]);
+
+        return redirect()->route('ussd.menus.index')
+            ->with('status', "Permanently deleted archived menu \"{$name}\".");
     }
 
     public function storeItem(Request $request, UssdMenu $menu): RedirectResponse

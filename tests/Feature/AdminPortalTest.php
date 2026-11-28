@@ -551,4 +551,275 @@ class AdminPortalTest extends TestCase
         Http::assertSent(fn (\Illuminate\Http\Client\Request $request) => str_contains($request->url(), 'crm.q4iltd.com/q4i_api/api/contacts_search/'));
         Http::assertSent(fn (\Illuminate\Http\Client\Request $request) => $request->method() === 'POST' && str_contains($request->url(), 'crm.q4iltd.com/q4i_api/api/invoices'));
     }
+
+    public function test_admin_deletes_client_with_nested_menu_and_filtered_logs_pagination_and_csv_and_archived_menu_cleanup(): void
+    {
+        $admin = Client::create([
+            'name' => 'Root Admin',
+            'email' => 'root-admin-clean@example.com',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'status' => 'active',
+        ]);
+
+        // Recreate AOCOSA-like client with nested parent->child USSD menu items, versions, audit trail, teams, logs, and API keys
+        $makeFullClient = function (string $name, string $email, string $code) use ($admin): array {
+            $c = Client::create([
+                'name' => $name,
+                'email' => $email,
+                'password' => Hash::make('Password123!'),
+                'ussd_code' => $code,
+                'token_balance' => 100,
+                'status' => 'active',
+            ]);
+
+            $menu = \App\Models\UssdMenu::create([
+                'client_id' => $c->id,
+                'menu_name' => 'Archived Menu',
+                'is_active' => false,
+                'is_archived' => true,
+            ]);
+
+            $rootItem = \App\Models\UssdMenuItem::create([
+                'menu_id' => $menu->id,
+                'parent_item_id' => null,
+                'option_trigger' => 'ROOT',
+                'response_type' => 'CON',
+                'response_text' => 'Welcome',
+            ]);
+
+            $childItem = \App\Models\UssdMenuItem::create([
+                'menu_id' => $menu->id,
+                'parent_item_id' => $rootItem->id,
+                'option_trigger' => '1',
+                'response_type' => 'END',
+                'response_text' => 'Done',
+            ]);
+
+            \App\Models\UssdMenuVersion::create([
+                'menu_id' => $menu->id,
+                'version_number' => 1,
+                'label' => 'Backup',
+                'outline_text' => 'Welcome',
+                'snapshot_json' => '[]',
+                'created_by' => $c->id,
+                'created_at' => now(),
+            ]);
+
+            \Illuminate\Support\Facades\DB::table('api_keys')->insert([
+                'client_id' => $c->id,
+                'key_name' => 'Primary',
+                'api_key' => 'key_'.uniqid(),
+            ]);
+
+            $teamId = \Illuminate\Support\Facades\DB::table('teams')->insertGetId([
+                'client_id' => $c->id,
+                'team_name' => 'Ops',
+            ]);
+
+            $roleId = \Illuminate\Support\Facades\DB::table('roles')->insertGetId([
+                'role_name' => 'Viewer '.$c->id,
+            ]);
+
+            \Illuminate\Support\Facades\DB::table('team_members')->insert([
+                'team_id' => $teamId,
+                'client_id' => $c->id,
+                'role_id' => $roleId,
+                'status' => 'active',
+            ]);
+
+            \App\Models\UssdLog::create([
+                'client_id' => $c->id,
+                'phone_number' => '+2348011112222',
+                'session_id' => 'DEL-SESS-'.$c->id,
+                'service_code' => $code,
+                'status' => 'Success',
+                'created_at' => now(),
+            ]);
+
+            Transaction::create([
+                'client_id' => $c->id,
+                'type' => 'credit',
+                'reference' => 'DEL-TX-'.$c->id,
+                'amount' => 100,
+                'tokens_purchased' => 100,
+                'status' => 'success',
+                'gateway' => 'admin_manual',
+            ]);
+
+            \App\Models\AdminAuditLog::create([
+                'actor_id' => $admin->id,
+                'target_client_id' => $c->id,
+                'action' => 'client.updated',
+                'details' => 'Pre-delete audit row',
+                'created_at' => now(),
+            ]);
+
+            return [$c, $menu, $childItem];
+        };
+
+        [$aocosa, $aocosaMenu, $aocosaChild] = $makeFullClient('AOCOSA', 'aocosa06set@gmail.com', '*384*239#');
+        [$bulkOne] = $makeFullClient('Bulk Target', 'bulk1@example.com', '*384*240#');
+
+        $this->actingAs($admin)->delete("/admin/clients/{$aocosa->id}")
+            ->assertSessionHas('status');
+
+        $this->assertDatabaseMissing('clients', ['id' => $aocosa->id]);
+        $this->assertDatabaseMissing('ussd_menus', ['id' => $aocosaMenu->id]);
+        $this->assertDatabaseMissing('ussd_menu_items', ['id' => $aocosaChild->id]);
+        $this->assertDatabaseHas('admin_audit_logs', ['action' => 'client.updated', 'target_client_id' => null]);
+
+        $this->actingAs($admin)->post('/admin/clients/bulk-delete', [
+            'client_ids' => [$bulkOne->id],
+        ])->assertSessionHas('status');
+
+        $this->assertDatabaseMissing('clients', ['id' => $bulkOne->id]);
+
+        // Archived menu cleanup (client + admin) and active menu protection
+        $clientOwner = Client::create([
+            'name' => 'Menu Owner',
+            'email' => 'menu-owner@example.com',
+            'password' => Hash::make('Password123!'),
+            'ussd_code' => '*347*555#',
+            'status' => 'active',
+        ]);
+
+        $otherClient = Client::create([
+            'name' => 'Other Menu Client',
+            'email' => 'menu-other@example.com',
+            'password' => Hash::make('Password123!'),
+            'ussd_code' => '*347*556#',
+            'status' => 'active',
+        ]);
+
+        $activeMenu = \App\Models\UssdMenu::create([
+            'client_id' => $clientOwner->id,
+            'menu_name' => 'Live Menu',
+            'is_active' => true,
+            'is_archived' => false,
+        ]);
+
+        $archivedMenuA = \App\Models\UssdMenu::create([
+            'client_id' => $clientOwner->id,
+            'menu_name' => 'Old Archived A',
+            'is_active' => false,
+            'is_archived' => true,
+        ]);
+
+        $archivedMenuB = \App\Models\UssdMenu::create([
+            'client_id' => $clientOwner->id,
+            'menu_name' => 'Old Archived B',
+            'is_active' => false,
+            'is_archived' => true,
+        ]);
+
+        \App\Models\UssdMenuItem::create([
+            'menu_id' => $archivedMenuA->id,
+            'parent_item_id' => null,
+            'option_trigger' => 'ROOT',
+            'response_type' => 'CON',
+            'response_text' => 'Old',
+        ]);
+
+        // Active menu cannot be deleted by admin or client
+        $this->actingAs($admin)->delete("/admin/ussd-menus/{$activeMenu->id}")
+            ->assertSessionHasErrors('menu');
+        $this->assertDatabaseHas('ussd_menus', ['id' => $activeMenu->id]);
+
+        // Other client cannot delete someone else's archived menu
+        $this->actingAs($otherClient)->delete("/ussd-menus/{$archivedMenuA->id}/destroy")
+            ->assertForbidden();
+
+        // Owner deletes archivedMenuA permanently
+        $this->actingAs($clientOwner)->delete("/ussd-menus/{$archivedMenuA->id}/destroy")
+            ->assertSessionHas('status');
+        $this->assertDatabaseMissing('ussd_menus', ['id' => $archivedMenuA->id]);
+
+        // Admin bulk-deletes remaining archived menus without touching activeMenu
+        $this->actingAs($admin)->delete('/admin/ussd-menus-archived')
+            ->assertSessionHas('status');
+        $this->assertDatabaseMissing('ussd_menus', ['id' => $archivedMenuB->id]);
+        $this->assertDatabaseHas('ussd_menus', ['id' => $activeMenu->id]);
+
+        // Filtered CSV & live pagination URL fix (/admin/logs?page=2 instead of /admin/logs/live?page=2)
+        for ($i = 1; $i <= 34; $i++) {
+            \App\Models\UssdLog::create([
+                'client_id' => $clientOwner->id,
+                'phone_number' => '+234803420'.str_pad((string) $i, 4, '0', STR_PAD_LEFT),
+                'session_id' => "AT-UNREC-{$i}",
+                'service_code' => '*347*555#',
+                'network_name' => 'MTN Nigeria',
+                'hops' => 2,
+                'duration_ms' => 5000,
+                'cost' => 0,
+                'client_price' => 0,
+                'upstream_cost' => 0,
+                'status' => 'Success',
+                'hops_trace' => [['hop' => 1, 'input' => 'Dialed *347*555#', 'app_response' => 'CON Hi', 'status' => 'Success']],
+                'created_at' => now(),
+                'reconciled_at' => null,
+            ]);
+        }
+
+        \App\Models\UssdLog::create([
+            'client_id' => $clientOwner->id,
+            'phone_number' => '+2348099990001',
+            'session_id' => 'AT-RECONCILED-ONLY',
+            'service_code' => '*347*555#',
+            'network_name' => 'MTN Nigeria',
+            'hops' => 1,
+            'duration_ms' => 4000,
+            'cost' => 30.00,
+            'client_price' => 30.00,
+            'upstream_cost' => 7.50,
+            'status' => 'Success',
+            'hops_trace' => [['hop' => 1, 'input' => 'Dialed *347*555#', 'app_response' => 'END Ok', 'status' => 'Success']],
+            'created_at' => now(),
+            'reconciled_at' => now(),
+        ]);
+
+        // AJAX poll returns pagination links pointing to /admin/logs?..., NOT /admin/logs/live?...
+        $liveRes = $this->actingAs($admin)->getJson('/admin/logs/live?status=unreconciled')
+            ->assertOk();
+        $html = (string) $liveRes->json('html');
+        $this->assertStringContainsString('/admin/logs?', $html);
+        $this->assertStringNotContainsString('/admin/logs/live?', $html);
+
+        // Direct non-AJAX visit to /admin/logs/live redirects cleanly to /admin/logs
+        $this->actingAs($admin)->get('/admin/logs/live?page=2')
+            ->assertRedirect(route('admin.logs', ['page' => 2]));
+
+        // Filtered CSV exports only unreconciled logs and avoids Array to string errors on hops_trace
+        $csvRes = $this->actingAs($admin)->get('/admin/reports/ussd?status=unreconciled')
+            ->assertOk();
+        $csvBody = $csvRes->streamedContent();
+        $this->assertStringContainsString('AT-UNREC-34', $csvBody);
+        $this->assertStringNotContainsString('AT-RECONCILED-ONLY', $csvBody);
+
+        // Perfex nextInvoiceNumber skips 1000000001 outlier numbers and increments from 209 -> 210
+        config([
+            'services.perfex.url' => 'https://crm.q4iltd.com',
+            'services.perfex.api_token' => 'perfex_token_123',
+            'services.perfex.api_prefix' => '',
+            'services.perfex.payment_mode' => '',
+        ]);
+
+        Http::fake([
+            'crm.q4iltd.com/api/invoices' => Http::response([
+                ['id' => 10, 'number' => 1000000001, 'clientid' => 9, 'total' => '500.00', 'status' => 1],
+                ['id' => 9, 'number' => 209, 'clientid' => 9, 'total' => '294281.25', 'status' => 1],
+            ], 200),
+        ]);
+
+        $clientOwner->update(['perfex_client_id' => 9, 'monthly_maintenance_fee' => 294300]);
+        $this->actingAs($admin)->post("/admin/clients/{$clientOwner->id}/perfex-invoice")
+            ->assertSessionHas('status');
+
+        Http::assertSent(function (\Illuminate\Http\Client\Request $request): bool {
+            return $request->method() === 'POST'
+                && str_contains($request->url(), 'crm.q4iltd.com/api/invoices')
+                && (int) ($request['number'] ?? 0) === 210
+                && (int) ($request['apply_vat'] ?? 0) === 1;
+        });
+    }
 }

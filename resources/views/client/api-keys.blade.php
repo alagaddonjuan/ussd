@@ -41,7 +41,10 @@
                                 <p class="font-semibold">{{ $key->key_name }}</p>
                                 <code class="text-xs text-primary break-all">{{ $key->api_key }}</code>
                             </div>
-                            <form method="POST" action="{{ route('keys.destroy', $key) }}" onsubmit="return confirm('Revoke this API key?')">
+                            <form method="POST" action="{{ route('keys.destroy', $key) }}"
+                                data-confirm="Revoke API key &ldquo;{{ $key->key_name }}&rdquo;? Any integration using this key will stop working immediately."
+                                data-confirm-title="Revoke API Key"
+                                data-confirm-label="Revoke Key">
                                 @csrf
                                 @method('DELETE')
                                 <button type="submit" class="btn-error py-1.5 px-4 text-xs">Revoke</button>

@@ -14,7 +14,11 @@
                     class="rounded-3xl border border-n30 bg-n0 px-4 py-2 text-sm min-w-[220px]" />
                 <button type="submit" class="btn-primary py-2 px-5 text-sm">Search</button>
             </form>
-            <form method="POST" action="{{ route('admin.clients.bill-maintenance') }}" onsubmit="return confirm('Collect due monthly maintenance fees for active clients now?')">
+            <form method="POST" action="{{ route('admin.clients.bill-maintenance') }}"
+                data-confirm="Collect due monthly maintenance fees for all eligible active clients now?"
+                data-confirm-title="Bill Monthly Maintenance"
+                data-confirm-label="Run Billing"
+                data-confirm-tone="primary">
                 @csrf
                 <button type="submit" class="btn-secondary py-2 px-4 text-xs">
                     <i class="las la-file-invoice-dollar"></i> Bill Monthly Maintenance
@@ -85,7 +89,9 @@
             </button>
         </div>
         <form method="POST" action="{{ route('admin.clients.bulk-delete') }}" id="bulk-delete-clients-form"
-            onsubmit="return confirm('Permanently delete the selected test client(s) and all their menus, logs, API keys, and transactions? This cannot be undone.')">
+            data-confirm="Permanently delete the selected client account(s) along with all their USSD menus, logs, API keys, and transactions? This action cannot be undone."
+            data-confirm-title="Delete Selected Clients"
+            data-confirm-label="Delete Selected">
             @csrf
             <div id="bulk-delete-hidden-inputs"></div>
             <button type="submit" id="bulk-delete-clients-btn" disabled
@@ -151,7 +157,9 @@
                         </form>
                         @if (! $isProtected)
                             <form method="POST" action="{{ route('admin.clients.destroy', $c) }}"
-                                onsubmit="return confirm('Permanently delete {{ addslashes($c->name) }} ({{ addslashes($c->email) }}) and all their menus, logs, API keys, and transactions?')">
+                                data-confirm="Permanently delete {{ $c->name }} ({{ $c->email }}) and all their menus, logs, API keys, and transactions?"
+                                data-confirm-title="Delete Client"
+                                data-confirm-label="Yes, Delete Client">
                                 @csrf
                                 @method('DELETE')
                                 <button type="submit" class="btn-error py-1.5 px-3 text-xs">
