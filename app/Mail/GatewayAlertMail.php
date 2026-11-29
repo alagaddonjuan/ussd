@@ -15,13 +15,18 @@ class GatewayAlertMail extends Mailable
     public function __construct(
         public int $errorCount,
         public int $windowMinutes,
-        public ?string $latestOutcome = null
+        public ?string $latestOutcome = null,
+        public ?string $alertTitle = null,
+        public ?string $atWalletBalance = null,
+        public ?int $upstreamApiErrors = null
     ) {}
 
     public function envelope(): Envelope
     {
+        $title = $this->alertTitle ?: "{$this->errorCount} Gateway/Webhook Errors Detected";
+
         return new Envelope(
-            subject: "[Alert] {$this->errorCount} Gateway/Webhook Errors Detected — " . config('app.name', 'Q4I Comms'),
+            subject: "[Alert] {$title} — ".config('app.name', 'Q4I Comms'),
         );
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Mail\MonthlyReportMail;
 use App\Models\AirtimeLog;
 use App\Models\Client;
 use App\Models\SmsLog;
@@ -9,6 +10,8 @@ use App\Models\Transaction;
 use App\Models\UssdLog;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -180,6 +183,8 @@ class MonthlyUssdReportService
         $phoneStats = [];
         $carrierStats = [];
         $dailyStats = [];
+        $hopDepthStats = [];
+        $pathStats = [];
 
         $startStr = $start->format('Y-m-d H:i:s');
         $endStr = $end->format('Y-m-d H:i:s');
@@ -197,6 +202,8 @@ class MonthlyUssdReportService
                 'duration_ms',
                 'network_name',
                 'status',
+                'session_data',
+                'final_user_string',
                 'created_at',
                 'logged_at',
                 'reconciled_at',
@@ -274,14 +281,71 @@ class MonthlyUssdReportService
                 ];
             }
             $dailyStats[$dayKey]['sessions']++;
-            if (! str_contains($st, 'incomplete') && ! str_contains($st, 'fail') && ! str_contains($st, 'reject')) {
+            $isSuccessRow = ! str_contains($st, 'incomplete') && ! str_contains($st, 'fail') && ! str_contains($st, 'reject') && ! str_contains($st, 'error');
+            if ($isSuccessRow) {
                 $dailyStats[$dayKey]['success']++;
             }
             $dailyStats[$dayKey]['spend'] = round($dailyStats[$dayKey]['spend'] + $billed, 2);
             if ($phone !== '') {
                 $dailyStats[$dayKey]['users'][$phone] = true;
             }
+
+            $hopCount = max(1, (int) ($row->hops ?? 1));
+            $depthBucket = $hopCount >= 4 ? '4+' : (string) $hopCount;
+            if (! isset($hopDepthStats[$depthBucket])) {
+                $hopDepthStats[$depthBucket] = ['depth' => $depthBucket, 'sessions' => 0, 'completed' => 0, 'dropped' => 0];
+            }
+            $hopDepthStats[$depthBucket]['sessions']++;
+            if ($isSuccessRow) {
+                $hopDepthStats[$depthBucket]['completed']++;
+            } else {
+                $hopDepthStats[$depthBucket]['dropped']++;
+            }
+
+            $rawPath = trim((string) ($row->final_user_string ?? ''));
+            if ($rawPath === '') {
+                $sd = trim((string) ($row->session_data ?? ''));
+                $rawPath = in_array($sd, ['', 'Main Menu', 'Session Event', 'Verified via AT CSV', 'Verified via AT CSV (Estimated)'], true)
+                    ? '(Root Menu)'
+                    : $sd;
+            }
+            if (! isset($pathStats[$rawPath])) {
+                $pathStats[$rawPath] = ['path' => $rawPath, 'sessions' => 0, 'completed' => 0, 'dropped' => 0, 'spend' => 0.0];
+            }
+            $pathStats[$rawPath]['sessions']++;
+            if ($isSuccessRow) {
+                $pathStats[$rawPath]['completed']++;
+            } else {
+                $pathStats[$rawPath]['dropped']++;
+            }
+            $pathStats[$rawPath]['spend'] = round($pathStats[$rawPath]['spend'] + $billed, 2);
         }
+
+        $hopFunnel = [];
+        foreach (['1', '2', '3', '4+'] as $bucket) {
+            if (isset($hopDepthStats[$bucket])) {
+                $b = $hopDepthStats[$bucket];
+                $hopFunnel[] = [
+                    'label' => $bucket === '4+' ? '4+ Hops' : ($bucket === '1' ? '1 Hop (Entry)' : "{$bucket} Hops"),
+                    'sessions' => $b['sessions'],
+                    'completed' => $b['completed'],
+                    'dropped' => $b['dropped'],
+                    'completion_rate' => $b['sessions'] > 0 ? round(($b['completed'] / $b['sessions']) * 100, 1) : 0.0,
+                ];
+            }
+        }
+
+        usort($pathStats, fn (array $a, array $b) => $b['sessions'] <=> $a['sessions']);
+        $topPaths = array_map(function (array $p): array {
+            return [
+                'path' => $p['path'],
+                'sessions' => $p['sessions'],
+                'completed' => $p['completed'],
+                'dropped' => $p['dropped'],
+                'completion_rate' => $p['sessions'] > 0 ? round(($p['completed'] / $p['sessions']) * 100, 1) : 0.0,
+                'spend' => $p['spend'],
+            ];
+        }, array_slice($pathStats, 0, 8));
 
         usort($phoneStats, fn (array $a, array $b) => $b['session_count'] <=> $a['session_count'] ?: ($b['total_spend'] <=> $a['total_spend']));
         $topNumbers = array_slice($phoneStats, 0, 5);
@@ -423,6 +487,8 @@ class MonthlyUssdReportService
             'top_numbers' => $topNumbers,
             'carrier_breakdown' => array_values($carrierStats),
             'daily_breakdown' => $dailyRows,
+            'hop_funnel' => $hopFunnel,
+            'top_paths' => $topPaths,
             'sample_sessions' => $sampleSessions,
         ];
 
@@ -832,11 +898,42 @@ class MonthlyUssdReportService
     }
 
     /**
+     * Generate, attach, and email the Excel report directly to the client's registered email.
+     */
+    public function sendClientMonthlyReport(Client $client, Carbon $start, Carbon $end, string $periodLabel, string $shortLabel, bool $allDates = false): string
+    {
+        if (empty($client->email)) {
+            throw new RuntimeException("Client {$client->name} does not have an email address configured.");
+        }
+
+        $slug = Str::slug($client->name) ?: "client_{$client->id}";
+        $attachmentName = "{$slug}_{$shortLabel}_UssdSessions_Report.xlsx";
+        $tmpPath = $this->temporaryReportDir().DIRECTORY_SEPARATOR.'mail_'.bin2hex(random_bytes(8)).'.xlsx';
+
+        try {
+            $summary = $this->buildSummary($client, $start, $end, false, false, $allDates);
+            $this->writeXlsxReport($client, $start, $end, $periodLabel, $tmpPath, $allDates);
+
+            Mail::to($client->email)->send(new MonthlyReportMail(
+                $client,
+                $periodLabel,
+                $summary,
+                $tmpPath,
+                $attachmentName
+            ));
+        } finally {
+            @unlink($tmpPath);
+        }
+
+        return $attachmentName;
+    }
+
+    /**
      * Automatically generate and store monthly .xlsx reports for all active or active-traffic clients.
      *
-     * @return array{month: string, generated: int, files: array<int, string>}
+     * @return array{month: string, generated: int, emailed: int, files: array<int, string>}
      */
-    public function generateMonthlyArchive(?string $month = null): array
+    public function generateMonthlyArchive(?string $month = null, bool $emailClients = false): array
     {
         $targetMonth = $month && preg_match('/^\d{4}-\d{2}$/', $month) === 1
             ? $month
@@ -851,6 +948,7 @@ class MonthlyUssdReportService
             ->get();
 
         $files = [];
+        $emailed = 0;
         $tsExpr = UssdLog::effectiveTimestampSql();
         foreach ($clients as $client) {
             $hasTraffic = UssdLog::query()
@@ -863,15 +961,37 @@ class MonthlyUssdReportService
             }
 
             $slug = Str::slug($client->name) ?: "client_{$client->id}";
-            $relPath = "monthly_reports/{$targetMonth}/{$client->id}_{$slug}_{$period['short_label']}_UssdSessions_Report.xlsx";
+            $attachmentName = "{$client->id}_{$slug}_{$period['short_label']}_UssdSessions_Report.xlsx";
+            $relPath = "monthly_reports/{$targetMonth}/{$attachmentName}";
             $fullPath = Storage::disk('local')->path($relPath);
             $this->writeXlsxReport($client, $period['start'], $period['end'], $period['label'], $fullPath);
             $files[] = $relPath;
+
+            if ($emailClients && ! empty($client->email)) {
+                try {
+                    $summary = $this->buildSummary($client, $period['start'], $period['end'], false, false, false);
+                    Mail::to($client->email)->send(new MonthlyReportMail(
+                        $client,
+                        $period['label'],
+                        $summary,
+                        $fullPath,
+                        "{$slug}_{$period['short_label']}_UssdSessions_Report.xlsx"
+                    ));
+                    $emailed++;
+                } catch (\Throwable $e) {
+                    Log::warning('Failed emailing monthly USSD report', [
+                        'client_id' => $client->id,
+                        'email' => $client->email,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
         }
 
         return [
             'month' => $targetMonth,
             'generated' => count($files),
+            'emailed' => $emailed,
             'files' => $files,
         ];
     }

@@ -27,6 +27,22 @@
                         class="w-full rounded-3xl border border-n30 bg-primary/5 px-4 py-3 text-sm"
                         placeholder="192.168.1.10, 102.89.10.2" />
                 </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="scopes" class="block font-medium mb-2 text-xs">Permitted Scope</label>
+                        <select name="scopes" id="scopes" class="w-full rounded-3xl border border-n30 bg-primary/5 px-3 py-2.5 text-sm">
+                            <option value="all">All (SMS + Airtime)</option>
+                            <option value="sms">SMS Only</option>
+                            <option value="airtime">Airtime Only</option>
+                            <option value="sms,airtime">SMS &amp; Airtime</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="rate_limit_per_min" class="block font-medium mb-2 text-xs">Rate Limit / min</label>
+                        <input type="number" name="rate_limit_per_min" id="rate_limit_per_min" min="1" max="10000" value="60"
+                            class="w-full rounded-3xl border border-n30 bg-primary/5 px-3 py-2.5 text-sm" />
+                    </div>
+                </div>
                 <button type="submit" class="btn-primary w-full justify-center">Generate Key</button>
             </form>
         </div>
@@ -38,8 +54,20 @@
                     <div class="rounded-xl border border-n30 bg-primary/5 p-4">
                         <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
                             <div>
-                                <p class="font-semibold">{{ $key->key_name }}</p>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <p class="font-semibold">{{ $key->key_name }}</p>
+                                    <span class="rounded-full bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary uppercase">{{ $key->scopes ?: 'all' }}</span>
+                                    <span class="rounded-full bg-secondary/10 px-2.5 py-0.5 text-[11px] font-medium text-n100">{{ $key->rate_limit_per_min ?? 60 }} req/min</span>
+                                </div>
                                 <code class="text-xs text-primary break-all">{{ $key->api_key }}</code>
+                                <p class="text-[11px] text-n100 mt-1">
+                                    Last used:
+                                    @if ($key->last_used_at)
+                                        {{ $key->last_used_at->diffForHumans() }}@if ($key->last_used_ip) from {{ $key->last_used_ip }}@endif
+                                    @else
+                                        Never
+                                    @endif
+                                </p>
                             </div>
                             <form method="POST" action="{{ route('keys.destroy', $key) }}"
                                 data-confirm="Revoke API key &ldquo;{{ $key->key_name }}&rdquo;? Any integration using this key will stop working immediately."
@@ -50,13 +78,24 @@
                                 <button type="submit" class="btn-error py-1.5 px-4 text-xs">Revoke</button>
                             </form>
                         </div>
-                        <form method="POST" action="{{ route('keys.update', $key) }}" class="flex flex-wrap gap-2">
+                        <form method="POST" action="{{ route('keys.update', $key) }}" class="flex flex-wrap items-center gap-2">
                             @csrf
                             @method('PUT')
                             <input type="text" name="whitelisted_ips" value="{{ $key->whitelisted_ips }}"
-                                class="flex-1 rounded-3xl border border-n30 bg-n0 px-4 py-2 text-xs"
+                                class="flex-1 min-w-[160px] rounded-3xl border border-n30 bg-n0 px-4 py-2 text-xs"
                                 placeholder="Allowed IPs (e.g., 127.0.0.1)" />
-                            <button type="submit" class="btn-outline py-1.5 px-4 text-xs">Save IPs</button>
+                            <select name="scopes" aria-label="Scope for {{ $key->key_name }}"
+                                class="rounded-3xl border border-n30 bg-n0 px-3 py-2 text-xs">
+                                @php $currentScope = $key->scopes ?: 'all'; @endphp
+                                <option value="all" @selected($currentScope === 'all')>Scope: All</option>
+                                <option value="sms" @selected($currentScope === 'sms')>Scope: SMS</option>
+                                <option value="airtime" @selected($currentScope === 'airtime')>Scope: Airtime</option>
+                                <option value="sms,airtime" @selected($currentScope === 'sms,airtime')>Scope: SMS+Airtime</option>
+                            </select>
+                            <input type="number" name="rate_limit_per_min" min="1" max="10000" value="{{ $key->rate_limit_per_min ?? 60 }}"
+                                aria-label="Rate limit for {{ $key->key_name }}"
+                                class="w-24 rounded-3xl border border-n30 bg-n0 px-3 py-2 text-xs" title="Requests per minute" />
+                            <button type="submit" class="btn-outline py-1.5 px-4 text-xs">Save Settings</button>
                         </form>
                     </div>
                 @empty
@@ -125,6 +164,49 @@ resp = requests.post("{{ url('/ussd') }}", data={
     "text": "1"
 }, timeout=10)
 print(resp.text)</pre>
+    </div>
+
+    <div class="box border border-n30 mt-6">
+        <div class="bb-dashed mb-4 pb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h4 class="h4">Recent API Request Logs</h4>
+                <p class="text-xs text-n100 mt-1">Latest 30 programmatic API calls, IP origins, and HTTP response outcomes.</p>
+            </div>
+        </div>
+        @php $logs = $apiRequestLogs ?? collect(); @endphp
+        <div class="overflow-x-auto">
+            <table class="w-full whitespace-nowrap text-sm">
+                <thead>
+                    <tr class="bg-secondary/5">
+                        <th class="px-4 py-3 text-start">Time</th>
+                        <th class="px-4 py-3 text-start">API Key</th>
+                        <th class="px-4 py-3 text-start">Endpoint</th>
+                        <th class="px-4 py-3 text-start">IP Address</th>
+                        <th class="px-4 py-3 text-end">HTTP Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @forelse ($logs as $log)
+                        @php
+                            $badgeClass = $log->status_code < 400
+                                ? 'bg-[#10B981]/10 text-[#10B981]'
+                                : ($log->status_code === 429 ? 'bg-[#F59E0B]/10 text-[#B45309]' : 'bg-error/10 text-error');
+                        @endphp
+                        <tr class="even:bg-secondary/5">
+                            <td class="px-4 py-2.5 text-xs text-n100">{{ $log->created_at?->format('Y-m-d H:i:s') }}</td>
+                            <td class="px-4 py-2.5 font-medium">{{ $log->apiKey?->key_name ?? 'Key #' . $log->api_key_id }}</td>
+                            <td class="px-4 py-2.5"><code class="text-xs text-primary">{{ $log->endpoint }}</code></td>
+                            <td class="px-4 py-2.5 text-xs">{{ $log->ip_address ?: '—' }}</td>
+                            <td class="px-4 py-2.5 text-end">
+                                <span class="rounded-full px-2.5 py-0.5 text-xs font-medium {{ $badgeClass }}">{{ $log->status_code }}</span>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="5" class="px-4 py-6 text-center text-n100">No programmatic API requests logged yet.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
     </div>
 </div>
 @endsection

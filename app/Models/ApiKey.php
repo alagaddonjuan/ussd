@@ -16,13 +16,31 @@ class ApiKey extends Model
         'key_name',
         'api_key',
         'whitelisted_ips',
+        'rate_limit_per_min',
+        'scopes',
+        'last_used_at',
+        'last_used_ip',
     ];
 
     protected function casts(): array
     {
         return [
+            'rate_limit_per_min' => 'integer',
+            'last_used_at' => 'datetime',
             'created_at' => 'datetime',
         ];
+    }
+
+    public function allowsScope(string $scope): bool
+    {
+        $raw = strtolower(trim((string) ($this->scopes ?? '')));
+        if ($raw === '' || $raw === '*' || $raw === 'all') {
+            return true;
+        }
+
+        $scopes = array_filter(array_map('trim', explode(',', $raw)));
+
+        return in_array(strtolower($scope), $scopes, true);
     }
 
     public function client(): BelongsTo

@@ -130,6 +130,73 @@ class Client extends Authenticatable
         return $this->hasMany(TeamMember::class, 'client_id');
     }
 
+    public function passkeys(): HasMany
+    {
+        return $this->hasMany(PasskeyCredential::class, 'client_id');
+    }
+
+    public function apiRequestLogs(): HasMany
+    {
+        return $this->hasMany(ApiRequestLog::class, 'client_id');
+    }
+
+    public function activeWorkspaceMembership(): ?TeamMember
+    {
+        if ($this->isAdmin() || ! app()->bound('session')) {
+            return null;
+        }
+
+        $teamId = (int) session('workspace_team_id', 0);
+        if ($teamId <= 0) {
+            return null;
+        }
+
+        return $this->teamMemberships()
+            ->with(['team.owner', 'role'])
+            ->where('team_id', $teamId)
+            ->where('status', 'active')
+            ->first();
+    }
+
+    public function workspaceOwner(): self
+    {
+        $membership = $this->activeWorkspaceMembership();
+        if ($membership && $membership->team?->owner && $membership->team->owner->status === 'active') {
+            return $membership->team->owner;
+        }
+
+        return $this;
+    }
+
+    public function workspaceRoleName(): string
+    {
+        if ($this->isAdmin()) {
+            return 'Super Admin';
+        }
+
+        $membership = $this->activeWorkspaceMembership();
+        if ($membership && $membership->role) {
+            return (string) $membership->role->role_name;
+        }
+
+        return 'Owner';
+    }
+
+    public function hasWorkspacePermission(string $permission): bool
+    {
+        $role = strtolower(trim($this->workspaceRoleName()));
+        if (in_array($role, ['owner', 'super admin', 'admin'], true)) {
+            return true;
+        }
+
+        return match ($role) {
+            'billing manager', 'finance' => in_array($permission, ['reports.view', 'billing.manage', 'services.use'], true),
+            'developer' => in_array($permission, ['reports.view', 'ussd.manage', 'keys.manage'], true),
+            'viewer' => $permission === 'reports.view',
+            default => false,
+        };
+    }
+
     public function getServicePrice(string $serviceName, float $default = 1.0): float
     {
         if (! $this->pricing_tier_id) {

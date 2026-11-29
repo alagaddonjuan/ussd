@@ -258,7 +258,7 @@ class AdminController extends Controller
                 DB::table('team_members')->where('client_id', $clientId)->delete();
             }
 
-            foreach (['api_keys', 'ussd_logs', 'sms_logs', 'airtime_logs', 'transactions'] as $childTable) {
+            foreach (['api_request_logs', 'api_keys', 'ussd_logs', 'sms_logs', 'airtime_logs', 'transactions', 'passkey_credentials'] as $childTable) {
                 if (Schema::hasTable($childTable)) {
                     DB::table($childTable)->where('client_id', $clientId)->delete();
                 }
@@ -900,15 +900,61 @@ class AdminController extends Controller
     public function generateMonthlyReports(Request $request, MonthlyUssdReportService $reports): RedirectResponse
     {
         $month = (string) $request->input('month', now()->format('Y-m'));
-        $res = $reports->generateMonthlyArchive($month);
+        $emailClients = $request->boolean('email_clients');
+        $res = $reports->generateMonthlyArchive($month, $emailClients);
 
         $this->recordAudit(
             $request,
             'reports.monthly_generated',
-            "Generated {$res['generated']} monthly Excel USSD report(s) for {$res['month']}"
+            "Generated {$res['generated']} monthly Excel USSD report(s) for {$res['month']}".($emailClients ? " (emailed {$res['emailed']})" : '')
         );
 
-        return back()->with('status', "Generated {$res['generated']} monthly Excel report(s) for {$res['month']} under storage/app/monthly_reports/{$res['month']}.");
+        $emailSuffix = $emailClients ? " and emailed {$res['emailed']} client(s)" : '';
+
+        return back()->with('status', "Generated {$res['generated']} monthly Excel report(s){$emailSuffix} for {$res['month']} under storage/app/monthly_reports/{$res['month']}.");
+    }
+
+    public function emailMonthlyReport(Request $request, MonthlyUssdReportService $reports): RedirectResponse
+    {
+        $clientId = (int) $request->input('client_id', 0);
+        $client = $clientId > 0 ? Client::query()->find($clientId) : null;
+
+        if (! $client || empty($client->email)) {
+            return back()->withErrors(['report' => 'Select a valid client with a registered email address.']);
+        }
+
+        $period = $reports->resolvePeriod(
+            $request->input('month'),
+            $request->input('date_from'),
+            $request->input('date_to')
+        );
+
+        try {
+            $attachment = $reports->sendClientMonthlyReport(
+                $client,
+                $period['start'],
+                $period['end'],
+                $period['label'],
+                $period['short_label'],
+                (bool) ($period['is_all'] ?? false)
+            );
+
+            $this->recordAudit(
+                $request,
+                'reports.monthly_emailed',
+                "Emailed {$period['label']} Excel report ({$attachment}) to {$client->email}",
+                $client->id
+            );
+
+            return back()->with('status', "Sent {$period['label']} Excel report ({$attachment}) to {$client->email}.");
+        } catch (\Throwable $e) {
+            Log::error('Failed emailing monthly XLSX report', [
+                'client_id' => $client->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return back()->withErrors(['report' => 'Failed sending report email: '.$e->getMessage()]);
+        }
     }
 
     /**

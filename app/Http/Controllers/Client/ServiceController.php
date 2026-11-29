@@ -19,7 +19,7 @@ class ServiceController extends Controller
 {
     public function index(Request $request): View
     {
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
         $smsRate = $client->getServicePrice('SMS', 3.50);
         $airtimeRate = $client->getServicePrice('AIRTIME', 1.00);
 
@@ -63,7 +63,7 @@ class ServiceController extends Controller
             return back()->withInput()->withErrors(['to' => 'Provide at least one recipient phone number or upload a CSV/TXT file.']);
         }
 
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
         $rate = $client->getServicePrice('SMS', 3.50);
         $pages = max(1, (int) ceil(mb_strlen($data['message']) / 160));
         $unitCost = round($pages * $rate, 2);
@@ -172,7 +172,7 @@ class ServiceController extends Controller
             'network' => ['nullable', 'string', 'max:50'],
         ]);
 
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
         $amount = round((float) $data['amount'], 2);
 
         $charged = DB::transaction(function () use ($client, $amount): bool {
@@ -220,7 +220,7 @@ class ServiceController extends Controller
     public function exportSms(Request $request): StreamedResponse
     {
         $rows = SmsLog::query()
-            ->where('client_id', $request->user()->id)
+            ->where('client_id', $request->user()->workspaceOwner()->id)
             ->orderByDesc('id')
             ->limit(5000)
             ->get(['id', 'sender_id', 'phone_number', 'message', 'cost', 'status', 'created_at']);
@@ -231,7 +231,7 @@ class ServiceController extends Controller
     public function exportAirtime(Request $request): StreamedResponse
     {
         $rows = AirtimeLog::query()
-            ->where('client_id', $request->user()->id)
+            ->where('client_id', $request->user()->workspaceOwner()->id)
             ->orderByDesc('id')
             ->limit(5000)
             ->get(['id', 'phone_number', 'network', 'amount', 'status', 'created_at']);
@@ -242,7 +242,7 @@ class ServiceController extends Controller
     public function exportUssd(Request $request): StreamedResponse
     {
         $rows = UssdLog::query()
-            ->where('client_id', $request->user()->id)
+            ->where('client_id', $request->user()->workspaceOwner()->id)
             ->orderByDesc('id')
             ->limit(5000)
             ->get(['id', 'session_id', 'phone_number', 'service_code', 'network_name', 'hops', 'duration_ms', 'session_data', 'cost', 'status', 'created_at']);

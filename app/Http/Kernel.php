@@ -45,5 +45,6 @@ class Kernel extends HttpKernel
         'verified' => \Illuminate\Http\Middleware\EnsureEmailIsVerified::class,
         'admin' => \App\Http\Middleware\EnsureIsAdmin::class,
         'active.client' => \App\Http\Middleware\EnsureActiveClient::class,
+        'workspace.can' => \App\Http\Middleware\EnsureWorkspacePermission::class,
     ];
 }

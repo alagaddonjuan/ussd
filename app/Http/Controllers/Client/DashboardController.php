@@ -18,7 +18,7 @@ class DashboardController extends Controller
 {
     public function index(Request $request): View
     {
-        $data = $this->buildDashboardData($request->user());
+        $data = $this->buildDashboardData($request->user()->workspaceOwner());
 
         return view('client.dashboard', $data);
     }
@@ -29,7 +29,7 @@ class DashboardController extends Controller
             return redirect()->route('dashboard');
         }
 
-        $data = $this->buildDashboardData($request->user());
+        $data = $this->buildDashboardData($request->user()->workspaceOwner());
         $recentUssdHtml = view('client.partials._dashboard-ussd-rows', [
             'recentUssdLogs' => $data['recentUssdLogs'],
         ])->render();

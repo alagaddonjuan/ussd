@@ -20,7 +20,7 @@ class UssdMenuController extends Controller
 {
     public function index(Request $request): View
     {
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
 
         $menus = UssdMenu::query()
             ->withCount('items')
@@ -51,7 +51,7 @@ class UssdMenuController extends Controller
             return redirect()->route('ussd.menus.index');
         }
 
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
         $ussdLogs = UssdLog::query()
             ->where('client_id', $client->id)
             ->orderByDesc('id')
@@ -70,14 +70,15 @@ class UssdMenuController extends Controller
     public function showLogDetails(Request $request, UssdLog $ussdLog): JsonResponse
     {
         $user = $request->user();
-        if (! $user->isAdmin() && (int) $ussdLog->client_id !== (int) $user->id) {
+        $workspace = $user->workspaceOwner();
+        if (! $user->isAdmin() && (int) $ussdLog->client_id !== (int) $workspace->id) {
             abort(403, 'You do not have permission to view this USSD session.');
         }
 
         return response()->json([
             'id' => $ussdLog->id,
             'is_admin' => false,
-            'date' => optional($ussdLog->created_at)->format('F j, Y g:i A') ?: '—',
+            'date' => optional($ussdLog->effectiveTimestamp())->format('F j, Y g:i A') ?: '—',
             'service_code' => $ussdLog->service_code ?: '—',
             'phone_number' => $ussdLog->phone_number ?: '—',
             'carrier' => $ussdLog->network_name ?: '—',
@@ -97,7 +98,7 @@ class UssdMenuController extends Controller
             'menu_name' => ['required', 'string', 'max:255'],
         ]);
 
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
 
         $menu = DB::transaction(function () use ($client, $data): UssdMenu {
             $menu = UssdMenu::create([
@@ -133,7 +134,7 @@ class UssdMenuController extends Controller
         $versions = $menu->versions()->limit(10)->get();
 
         return view('client.ussd-builder', [
-            'client' => $request->user(),
+            'client' => $request->user()->workspaceOwner(),
             'menu' => $menu,
             'items' => $items,
             'tree' => $tree,
@@ -432,7 +433,8 @@ class UssdMenuController extends Controller
     protected function authorizeMenu(Request $request, UssdMenu $menu): void
     {
         $user = $request->user();
-        if (! $user->isAdmin() && (int) $menu->client_id !== (int) $user->id) {
+        $workspace = $user->workspaceOwner();
+        if (! $user->isAdmin() && (int) $menu->client_id !== (int) $workspace->id) {
             abort(403, 'You do not have permission to access this USSD menu.');
         }
     }

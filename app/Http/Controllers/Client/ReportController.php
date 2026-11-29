@@ -14,7 +14,7 @@ class ReportController extends Controller
 {
     public function monthly(Request $request, MonthlyUssdReportService $reports): View
     {
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
         $period = $reports->resolvePeriod(
             $request->query('month'),
             $request->query('date_from'),
@@ -41,7 +41,7 @@ class ReportController extends Controller
 
     public function downloadMonthly(Request $request, MonthlyUssdReportService $reports): BinaryFileResponse|RedirectResponse
     {
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
         $period = $reports->resolvePeriod(
             $request->query('month'),
             $request->query('date_from'),

@@ -24,6 +24,23 @@
                 <a href="{{ $downloadUrl }}" class="btn-primary py-2 px-4 text-xs">
                     <i class="las la-file-excel text-base"></i> Download Client Excel (.xlsx)
                 </a>
+                <form method="POST" action="{{ route('admin.reports.monthly.email') }}"
+                    data-confirm="Email the {{ $period['label'] }} Excel (.xlsx) usage statement to {{ $selectedClient->name }} ({{ $selectedClient->email }})?"
+                    data-confirm-title="Email Client Usage Report"
+                    data-confirm-label="Send Report Email"
+                    data-confirm-tone="primary">
+                    @csrf
+                    <input type="hidden" name="client_id" value="{{ $selectedClient->id }}" />
+                    @if ($period['is_custom'])
+                        <input type="hidden" name="date_from" value="{{ $period['start']->format('Y-m-d') }}" />
+                        <input type="hidden" name="date_to" value="{{ $period['end']->format('Y-m-d') }}" />
+                    @else
+                        <input type="hidden" name="month" value="{{ $period['month'] }}" />
+                    @endif
+                    <button type="submit" class="btn-secondary py-2 px-4 text-xs">
+                        <i class="las la-paper-plane text-base"></i> Email Client (.xlsx)
+                    </button>
+                </form>
             @endif
             <form method="POST" action="{{ route('admin.reports.monthly.generate') }}"
                 data-confirm="Generate and save monthly Excel (.xlsx) usage reports for all active clients for {{ $period['label'] }}?"

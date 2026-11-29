@@ -10,6 +10,54 @@
         </div>
     </div>
 
+    @php
+        $workspaceMemberships = $memberships ?? collect();
+        $currentTeamId = (int) ($activeTeamId ?? 0);
+    @endphp
+    @if ($workspaceMemberships->isNotEmpty() || $currentTeamId > 0)
+        <div class="box border border-n30 mb-6">
+            <div class="flex flex-wrap items-center justify-between gap-3 bb-dashed pb-3 mb-4">
+                <div>
+                    <h4 class="h4">Shared Workspaces (Switch Account Context)</h4>
+                    <p class="text-xs text-n100 mt-1">
+                        Active context: <span class="font-semibold text-n700">{{ $client->workspaceOwner()->business_name ?: $client->workspaceOwner()->name }}</span>
+                        ({{ $client->workspaceRoleName() }})
+                    </p>
+                </div>
+                @if ($currentTeamId > 0)
+                    <form method="POST" action="{{ route('team.switch') }}">
+                        @csrf
+                        <input type="hidden" name="team_id" value="0" />
+                        <button type="submit" class="btn-outline py-1.5 px-3 text-xs">Return to My Account</button>
+                    </form>
+                @endif
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                @foreach ($workspaceMemberships as $membership)
+                    @php
+                        $isCurrentWorkspace = $currentTeamId === (int) $membership->team_id;
+                        $workspaceTitle = $membership->team?->owner?->business_name ?: ($membership->team?->team_name ?? 'Workspace #' . $membership->team_id);
+                    @endphp
+                    <div class="flex items-center justify-between gap-3 rounded-2xl border border-n30 bg-primary/5 p-3">
+                        <div class="min-w-0">
+                            <p class="font-semibold text-sm truncate">{{ $workspaceTitle }}</p>
+                            <p class="text-xs text-n100 mt-0.5">Role: {{ $membership->role?->role_name ?? 'Member' }}</p>
+                        </div>
+                        @if ($isCurrentWorkspace)
+                            <span class="rounded-full bg-[#10B981]/10 px-3 py-1 text-xs font-medium text-[#10B981]">Active</span>
+                        @else
+                            <form method="POST" action="{{ route('team.switch') }}">
+                                @csrf
+                                <input type="hidden" name="team_id" value="{{ $membership->team_id }}" />
+                                <button type="submit" class="btn-primary py-1.5 px-3 text-xs">Switch Workspace</button>
+                            </form>
+                        @endif
+                    </div>
+                @endforeach
+            </div>
+        </div>
+    @endif
+
     <div class="grid grid-cols-12 gap-6">
         <div class="box col-span-12 lg:col-span-4 border border-n30">
             <h4 class="h4 bb-dashed pb-4 mb-4">Invite Team Member</h4>
@@ -64,7 +112,19 @@
                             <tr class="even:bg-secondary/5">
                                 <td class="px-4 py-2.5 font-medium">{{ $member->client?->name }}</td>
                                 <td class="px-4 py-2.5">{{ $member->client?->email }}</td>
-                                <td class="px-4 py-2.5">{{ $member->role?->role_name }}</td>
+                                <td class="px-4 py-2.5">
+                                    <form method="POST" action="{{ route('team.role', $member) }}" class="flex items-center gap-2">
+                                        @csrf
+                                        @method('PATCH')
+                                        <select name="role_id" aria-label="Role for {{ $member->client?->name ?? $member->client?->email }}"
+                                            class="rounded-xl border border-n30 bg-primary/5 px-2.5 py-1 text-xs">
+                                            @foreach ($roles as $role)
+                                                <option value="{{ $role->id }}" @selected((int) $member->role_id === (int) $role->id)>{{ $role->role_name }}</option>
+                                            @endforeach
+                                        </select>
+                                        <button type="submit" class="btn-outline py-1 px-2.5 text-xs">Save</button>
+                                    </form>
+                                </td>
                                 <td class="px-4 py-2.5"><span class="rounded-full bg-primary/10 px-3 py-1 text-xs text-primary">{{ ucfirst($member->status) }}</span></td>
                                 <td class="px-4 py-2.5 text-end">
                                     <form method="POST" action="{{ route('team.remove', $member) }}"

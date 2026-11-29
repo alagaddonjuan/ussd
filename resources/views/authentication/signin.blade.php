@@ -76,6 +76,15 @@
             </button>
         </form>
 
+        <div class="mt-4 pt-4 border-t border-slate-200/70 dark:border-slate-700/60">
+            <button type="button" id="passkey-signin-btn"
+                class="w-full rounded-2xl border border-[#0878F8]/30 bg-[#0878F8]/5 hover:bg-[#0878F8]/10 px-6 py-3 text-sm font-bold text-[#0B3A75] dark:text-[#22C7F8] transition-all cursor-pointer flex items-center justify-center gap-2">
+                <i class="las la-fingerprint text-lg text-[#0878F8]"></i>
+                <span>Sign In with Passkey (Biometric / Key)</span>
+            </button>
+            <p id="passkey-signin-status" class="hidden mt-2 text-center text-xs font-medium"></p>
+        </div>
+
         <p class="mt-6 text-center text-sm text-slate-600 dark:text-slate-300">
             Don&apos;t have an account yet?
             <a class="font-bold text-[#0878F8] hover:underline" href="{{ route('register') }}">Create Client Account</a>
@@ -83,3 +92,94 @@
     </div>
 </div>
 @endsection
+
+@push('page-js')
+@include('partials._passkey-js')
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const btn = document.getElementById('passkey-signin-btn');
+    const statusEl = document.getElementById('passkey-signin-status');
+    const emailInput = document.getElementById('email');
+    if (!btn) return;
+
+    const showStatus = (msg, isError = false) => {
+        if (!statusEl) return;
+        statusEl.textContent = msg;
+        statusEl.classList.remove('hidden', 'text-error', 'text-[#10B981]', 'text-n100');
+        statusEl.classList.add(isError ? 'text-error' : 'text-[#0878F8]');
+    };
+
+    if (!window.q4WebAuthn.supported()) {
+        btn.disabled = true;
+        btn.classList.add('opacity-50', 'cursor-not-allowed');
+        return;
+    }
+
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        showStatus('Waiting for your device passkey prompt...');
+        try {
+            const optRes = await fetch(@json(route('passkey.login.options')), {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': window.q4WebAuthn.csrfToken(),
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ email: (emailInput?.value || '').trim() }),
+            });
+            const optData = await optRes.json();
+            if (!optRes.ok || !optData.ok) {
+                throw new Error(optData.message || 'Unable to initialize passkey challenge.');
+            }
+
+            const pubOpts = {
+                ...optData.options,
+                challenge: window.q4WebAuthn.b64uToBuf(optData.options.challenge),
+                allowCredentials: (optData.options.allowCredentials || []).map((c) => ({
+                    ...c,
+                    id: window.q4WebAuthn.b64uToBuf(c.id),
+                })),
+            };
+
+            const assertion = await navigator.credentials.get({ publicKey: pubOpts });
+            if (!assertion) throw new Error('No passkey was selected.');
+
+            const payload = {
+                id: assertion.id,
+                rawId: window.q4WebAuthn.bufToB64u(assertion.rawId),
+                response: {
+                    clientDataJSON: window.q4WebAuthn.bufToB64u(assertion.response.clientDataJSON),
+                    authenticatorData: window.q4WebAuthn.bufToB64u(assertion.response.authenticatorData),
+                    signature: window.q4WebAuthn.bufToB64u(assertion.response.signature),
+                    userHandle: assertion.response.userHandle ? window.q4WebAuthn.bufToB64u(assertion.response.userHandle) : null,
+                },
+            };
+
+            const verifyRes = await fetch(@json(route('passkey.login.verify')), {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': window.q4WebAuthn.csrfToken(),
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify(payload),
+            });
+            const verifyData = await verifyRes.json();
+            if (!verifyRes.ok || !verifyData.ok) {
+                throw new Error(verifyData.message || 'Passkey sign-in failed.');
+            }
+
+            window.location.href = verifyData.redirect || @json(route('dashboard'));
+        } catch (err) {
+            showStatus(err && err.name === 'NotAllowedError'
+                ? 'Passkey verification was cancelled or timed out.'
+                : (err.message || 'Passkey sign-in failed.'), true);
+            btn.disabled = false;
+        }
+    });
+});
+</script>
+@endpush

@@ -185,6 +185,66 @@
         </div>
     </div>
 
+    @if (! empty($summary['hop_funnel']) || ! empty($summary['top_paths']))
+        <div class="grid grid-cols-12 gap-6">
+            <div class="box col-span-12 lg:col-span-5 border border-n30">
+                <div class="bb-dashed pb-3 mb-4 flex items-center justify-between">
+                    <h5 class="h5">USSD Session Depth Funnel</h5>
+                    <span class="text-[11px] text-n100">Completion vs drop-offs</span>
+                </div>
+                <div class="space-y-3">
+                    @forelse ($summary['hop_funnel'] ?? [] as $step)
+                        <div class="rounded-xl border border-n30 bg-primary/5 px-3.5 py-2.5 text-xs">
+                            <div class="flex items-center justify-between font-semibold mb-1">
+                                <span>{{ $step['label'] }}</span>
+                                <span class="text-primary">{{ number_format($step['sessions']) }} sessions ({{ number_format($step['completion_rate'], 1) }}% OK)</span>
+                            </div>
+                            <div class="flex items-center justify-between text-[11px] text-n100">
+                                <span class="text-[#10B981]">Completed: {{ number_format($step['completed']) }}</span>
+                                <span class="{{ $step['dropped'] > 0 ? 'text-error' : '' }}">Incomplete / Failed: {{ number_format($step['dropped']) }}</span>
+                            </div>
+                        </div>
+                    @empty
+                        <p class="text-xs text-n100">No session hop depth data for this period.</p>
+                    @endforelse
+                </div>
+            </div>
+
+            <div class="box col-span-12 lg:col-span-7 border border-n30">
+                <div class="bb-dashed pb-3 mb-4 flex items-center justify-between">
+                    <h5 class="h5">Top USSD Menu Paths &amp; Drop-Off Rates</h5>
+                    <span class="text-[11px] text-n100">By dialed option string</span>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-xs">
+                        <thead>
+                            <tr class="bg-secondary/5">
+                                <th class="px-3 py-2 text-start">Menu Path</th>
+                                <th class="px-3 py-2 text-end">Sessions</th>
+                                <th class="px-3 py-2 text-end">Dropped</th>
+                                <th class="px-3 py-2 text-end">Success %</th>
+                                <th class="px-3 py-2 text-end">Spend (NGN)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse ($summary['top_paths'] ?? [] as $p)
+                                <tr class="even:bg-secondary/5">
+                                    <td class="px-3 py-2 font-mono font-medium">{{ \Illuminate\Support\Str::limit($p['path'], 28) }}</td>
+                                    <td class="px-3 py-2 text-end">{{ number_format($p['sessions']) }}</td>
+                                    <td class="px-3 py-2 text-end {{ $p['dropped'] > 0 ? 'text-error font-semibold' : 'text-n100' }}">{{ number_format($p['dropped']) }}</td>
+                                    <td class="px-3 py-2 text-end font-semibold text-[#10B981]">{{ number_format($p['completion_rate'], 1) }}%</td>
+                                    <td class="px-3 py-2 text-end font-semibold text-primary">₦{{ number_format($p['spend'], 2) }}</td>
+                                </tr>
+                            @empty
+                                <tr><td colspan="5" class="px-3 py-6 text-center text-n100">No menu paths recorded in this period.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    @endif
+
     <!-- Sample Session Data Preview -->
     <div class="box border border-n30">
         <div class="bb-dashed pb-3 mb-4 flex flex-wrap items-center justify-between gap-2">

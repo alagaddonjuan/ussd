@@ -6,31 +6,58 @@ use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\Transaction;
 use App\Services\PaystackService;
+use App\Services\WalletLedgerService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class BillingController extends Controller
 {
-    public function index(Request $request, PaystackService $paystack): View
+    public function index(Request $request, PaystackService $paystack, WalletLedgerService $ledgerService): View
     {
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
 
         $transactions = Transaction::query()
             ->where('client_id', $client->id)
             ->orderByDesc('id')
             ->paginate(15);
 
+        $ledger = $ledgerService->buildLedger($client);
         $paystackReady = $paystack->isConfigured();
 
-        return view('client.billing', compact('client', 'transactions', 'paystackReady'));
+        return view('client.billing', compact('client', 'transactions', 'paystackReady', 'ledger'));
+    }
+
+    public function exportLedger(Request $request, WalletLedgerService $ledgerService): StreamedResponse
+    {
+        $client = $request->user()->workspaceOwner();
+        $ledger = $ledgerService->buildLedger($client, null, null, 500);
+        $filename = 'wallet_ledger_'.now()->format('Ymd_His').'.csv';
+
+        return response()->streamDownload(function () use ($ledger): void {
+            $out = fopen('php://output', 'w');
+            fputcsv($out, ['Date', 'Category', 'Direction', 'Reference', 'Description', 'Amount (NGN)']);
+            foreach ($ledger['entries'] as $entry) {
+                fputcsv($out, [
+                    $entry['date_label'],
+                    $entry['category'],
+                    strtoupper($entry['direction']),
+                    $entry['reference'],
+                    $entry['description'],
+                    number_format((float) $entry['amount'], 2, '.', ''),
+                ]);
+            }
+            fclose($out);
+        }, $filename, ['Content-Type' => 'text/csv']);
     }
 
     public function receipt(Request $request, Transaction $transaction): View
     {
         $user = $request->user();
-        if (! $user->isAdmin() && (int) $transaction->client_id !== (int) $user->id) {
+        $workspace = $user->workspaceOwner();
+        if (! $user->isAdmin() && (int) $transaction->client_id !== (int) $workspace->id) {
             abort(403, 'You do not have permission to view this receipt.');
         }
 
@@ -48,7 +75,7 @@ class BillingController extends Controller
             'amount' => ['required', 'numeric', 'min:100', 'max:10000000'],
         ]);
 
-        $client = $request->user();
+        $client = $request->user()->workspaceOwner();
         $amount = round((float) $data['amount'], 2);
         $reference = 'REF-'.now()->timestamp.'-'.$client->id.'-'.random_int(100, 999);
 
@@ -89,7 +116,7 @@ class BillingController extends Controller
 
         $tx = Transaction::query()
             ->where('reference', $reference)
-            ->where('client_id', $request->user()->id)
+            ->where('client_id', $request->user()->workspaceOwner()->id)
             ->first();
 
         if (! $tx) {

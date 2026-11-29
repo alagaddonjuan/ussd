@@ -64,6 +64,12 @@ return [
 
     'alerts' => [
         'admin_email' => env('ALERT_ADMIN_EMAIL', 'support@q4iltd.com'),
+        'at_min_balance' => (float) env('ALERT_AT_MIN_BALANCE', 20000),
+    ],
+
+    'passkey' => [
+        'rp_id' => env('WEBAUTHN_RP_ID'),
+        'origin' => env('WEBAUTHN_ORIGIN'),
     ],
 
 ];

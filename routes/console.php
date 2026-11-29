@@ -2,10 +2,12 @@
 
 use App\Mail\GatewayAlertMail;
 use App\Models\WebhookLog;
+use App\Services\AfricasTalkingService;
 use App\Services\MaintenanceBillingService;
 use App\Services\MonthlyUssdReportService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schedule;
 
@@ -27,37 +29,81 @@ Artisan::command('q4:remind-maintenance {--force : Send even if already reminded
     $this->info("Maintenance notice emails dispatched: {$count}");
 })->purpose('Send 20th-of-month maintenance reminder emails to active clients');
 
-Artisan::command('q4:health-check {--threshold=5 : Minimum failed webhooks in 60 minutes to alert}', function () {
+Artisan::command('q4:health-check {--threshold=5 : Minimum failed webhooks in 60 minutes to alert} {--at-min= : Override minimum Africa\'s Talking NGN balance threshold}', function (AfricasTalkingService $at) {
     $threshold = max(1, (int) $this->option('threshold'));
     $windowMinutes = 60;
+    $since = now()->subMinutes($windowMinutes);
+
     $failures = WebhookLog::query()
         ->whereNotIn('outcome', ['ok', 'Success', 'charge.success', 'reconciled', 'replayed:ok', 'replayed:reconciled'])
-        ->where('created_at', '>=', now()->subMinutes($windowMinutes))
+        ->where('created_at', '>=', $since)
         ->orderByDesc('id')
         ->get();
 
     $count = $failures->count();
+    $upstreamApiErrors = WebhookLog::query()
+        ->where('outcome', 'upstream_error')
+        ->where('created_at', '>=', $since)
+        ->count();
+
+    $minAtBalance = $this->option('at-min') !== null
+        ? (float) $this->option('at-min')
+        : (float) config('services.alerts.at_min_balance', 20000);
+
+    $atLowBalanceStr = null;
+    $atRes = $at->getApplicationBalance();
+    if (($atRes['ok'] ?? false) && ! empty($atRes['balance'])) {
+        $rawBal = (string) $atRes['balance'];
+        if (preg_match('/(-?\d+(?:,\d{3})*(?:\.\d+)?)/', $rawBal, $m) === 1) {
+            $numericBal = (float) str_replace(',', '', $m[1]);
+            if ($numericBal < $minAtBalance && Cache::add('q4_at_low_balance_alert', true, now()->addHours(12))) {
+                $atLowBalanceStr = $rawBal;
+            }
+        }
+    }
+
     $adminEmail = (string) config('services.alerts.admin_email');
-    if ($count >= $threshold && $adminEmail !== '') {
+    $shouldAlert = $adminEmail !== '' && ($count >= $threshold || $upstreamApiErrors >= $threshold || $atLowBalanceStr !== null);
+
+    if ($shouldAlert) {
+        $titleParts = [];
+        if ($atLowBalanceStr !== null) {
+            $titleParts[] = "Low AT Balance ({$atLowBalanceStr})";
+        }
+        if ($upstreamApiErrors >= $threshold) {
+            $titleParts[] = "{$upstreamApiErrors} External USSD API Errors";
+        }
+        if ($count >= $threshold) {
+            $titleParts[] = "{$count} Gateway Errors";
+        }
+
         try {
-            Mail::to($adminEmail)->send(new GatewayAlertMail($count, $windowMinutes, $failures->first()?->outcome));
-            $this->warn("Gateway anomaly alert sent to {$adminEmail} ({$count} errors).");
+            Mail::to($adminEmail)->send(new GatewayAlertMail(
+                $count,
+                $windowMinutes,
+                $failures->first()?->outcome,
+                implode(' · ', $titleParts),
+                $atLowBalanceStr,
+                $upstreamApiErrors
+            ));
+            $this->warn("Gateway health alert sent to {$adminEmail}: ".implode(' | ', $titleParts));
         } catch (\Throwable $e) {
-            $this->warn("Gateway anomaly detected ({$count} errors), but alert email failed: {$e->getMessage()}");
+            $this->warn('Gateway anomaly detected, but alert email failed: '.$e->getMessage());
         }
 
         return;
     }
 
-    $this->info("Gateway healthy ({$count} webhook errors in last {$windowMinutes}m, threshold {$threshold}).");
-})->purpose('Monitor USSD/billing webhooks for anomaly spikes');
+    $this->info("Gateway healthy ({$count} webhook errors, {$upstreamApiErrors} upstream API errors in last {$windowMinutes}m, threshold {$threshold}).");
+})->purpose('Monitor USSD/billing webhooks, external API health, and AT wallet balance');
 
-Artisan::command('q4:generate-monthly-reports {--month= : Target YYYY-MM month (defaults to previous month)}', function (MonthlyUssdReportService $reports) {
-    $res = $reports->generateMonthlyArchive($this->option('month') ?: null);
-    $this->info("Generated {$res['generated']} monthly Excel USSD report(s) for {$res['month']}.");
+Artisan::command('q4:generate-monthly-reports {--month= : Target YYYY-MM month (defaults to previous month)} {--email : Email generated .xlsx statements to active clients}', function (MonthlyUssdReportService $reports) {
+    $email = (bool) $this->option('email');
+    $res = $reports->generateMonthlyArchive($this->option('month') ?: null, $email);
+    $this->info("Generated {$res['generated']} monthly Excel USSD report(s)".($email ? " (emailed {$res['emailed']})" : '')." for {$res['month']}.");
 })->purpose('Automatically generate monthly USSD Excel reports for active clients');
 
 Schedule::command('q4:bill-maintenance --suspend')->monthlyOn(1, '00:05');
-Schedule::command('q4:generate-monthly-reports')->monthlyOn(1, '00:15');
+Schedule::command('q4:generate-monthly-reports --email')->monthlyOn(1, '00:15');
 Schedule::command('q4:remind-maintenance')->monthlyOn(20, '08:00');
 Schedule::command('q4:health-check')->hourly();

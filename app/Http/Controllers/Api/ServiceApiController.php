@@ -15,9 +15,16 @@ use Illuminate\Support\Facades\DB;
 
 class ServiceApiController extends Controller
 {
+    protected ?ApiKey $resolvedApiKey = null;
+
     public function sendSms(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): JsonResponse
     {
-        $client = $this->authenticateApiClient($request);
+        return $this->handledApiCall($request, '/api/v1/sms/send', fn () => $this->processSms($request, $at, $notifier));
+    }
+
+    protected function processSms(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): JsonResponse
+    {
+        $client = $this->authenticateApiClient($request, 'sms');
         if ($client instanceof JsonResponse) {
             return $client;
         }
@@ -99,7 +106,12 @@ class ServiceApiController extends Controller
 
     public function sendAirtime(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): JsonResponse
     {
-        $client = $this->authenticateApiClient($request);
+        return $this->handledApiCall($request, '/api/v1/airtime/vend', fn () => $this->processAirtime($request, $at, $notifier));
+    }
+
+    protected function processAirtime(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): JsonResponse
+    {
+        $client = $this->authenticateApiClient($request, 'airtime');
         if ($client instanceof JsonResponse) {
             return $client;
         }
@@ -153,7 +165,38 @@ class ServiceApiController extends Controller
         ]);
     }
 
-    protected function authenticateApiClient(Request $request): Client|JsonResponse
+    protected function handledApiCall(Request $request, string $endpoint, \Closure $callback): JsonResponse
+    {
+        $this->resolvedApiKey = null;
+
+        try {
+            $response = $callback();
+            $this->recordApiLog($request, $endpoint, $response->getStatusCode());
+
+            return $response;
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->recordApiLog($request, $endpoint, 422);
+            throw $e;
+        }
+    }
+
+    protected function recordApiLog(Request $request, string $endpoint, int $statusCode): void
+    {
+        if (! $this->resolvedApiKey || ! $this->resolvedApiKey->client_id) {
+            return;
+        }
+
+        \App\Models\ApiRequestLog::create([
+            'client_id' => $this->resolvedApiKey->client_id,
+            'api_key_id' => $this->resolvedApiKey->id,
+            'endpoint' => '/' . ltrim($request->path() ?: $endpoint, '/'),
+            'ip_address' => $request->ip(),
+            'status_code' => $statusCode,
+            'created_at' => now(),
+        ]);
+    }
+
+    protected function authenticateApiClient(Request $request, ?string $requiredScope = null): Client|JsonResponse
     {
         $rawKey = trim((string) ($request->header('X-API-Key') ?: $request->bearerToken() ?: $request->input('api_key', '')));
         if ($rawKey === '') {
@@ -161,7 +204,13 @@ class ServiceApiController extends Controller
         }
 
         $keyRecord = ApiKey::query()->with('client')->where('api_key', $rawKey)->first();
-        if (! $keyRecord || ! $keyRecord->client || $keyRecord->client->status !== 'active') {
+        if (! $keyRecord || ! $keyRecord->client) {
+            return response()->json(['ok' => false, 'message' => 'Invalid or inactive API key.'], 401);
+        }
+
+        $this->resolvedApiKey = $keyRecord;
+
+        if ($keyRecord->client->status !== 'active') {
             return response()->json(['ok' => false, 'message' => 'Invalid or inactive API key.'], 401);
         }
 
@@ -172,6 +221,32 @@ class ServiceApiController extends Controller
                 return response()->json(['ok' => false, 'message' => 'Client IP is not whitelisted for this API key.'], 403);
             }
         }
+
+        if ($requiredScope !== null && ! $keyRecord->allowsScope($requiredScope)) {
+            return response()->json([
+                'ok' => false,
+                'message' => "API key scope does not permit '{$requiredScope}'.",
+            ], 403);
+        }
+
+        $limit = max(1, (int) ($keyRecord->rate_limit_per_min ?: 60));
+        $rateKey = 'api-key:' . $keyRecord->id;
+        if (\Illuminate\Support\Facades\RateLimiter::tooManyAttempts($rateKey, $limit)) {
+            $retryAfter = max(1, \Illuminate\Support\Facades\RateLimiter::availableIn($rateKey));
+
+            return response()->json([
+                'ok' => false,
+                'message' => 'API key rate limit exceeded.',
+                'retry_after_seconds' => $retryAfter,
+            ], 429, ['Retry-After' => (string) $retryAfter]);
+        }
+
+        \Illuminate\Support\Facades\RateLimiter::hit($rateKey, 60);
+
+        $keyRecord->update([
+            'last_used_at' => now(),
+            'last_used_ip' => $request->ip(),
+        ]);
 
         return $keyRecord->client;
     }

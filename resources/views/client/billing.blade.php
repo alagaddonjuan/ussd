@@ -117,5 +117,53 @@
             </div>
         </div>
     </div>
+
+    @if (! empty($ledger))
+        <div class="box border border-n30 mt-6">
+            <div class="bb-dashed pb-4 mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h4 class="h4">Unified Wallet Ledger (Credits, Maintenance &amp; Daily Traffic)</h4>
+                    <p class="text-xs text-n100 mt-1">
+                        Credits: <strong class="text-[#10B981]">₦{{ number_format((float) $ledger['total_credits'], 2) }}</strong>
+                        &bull;
+                        Debits / Usage: <strong class="text-error">₦{{ number_format((float) $ledger['total_debits'], 2) }}</strong>
+                        &bull;
+                        Closing Balance: <strong class="text-primary">₦{{ number_format((float) $ledger['closing_balance'], 2) }}</strong>
+                    </p>
+                </div>
+                <a href="{{ route('billing.ledger.export') }}" class="btn-outline py-1.5 px-4 text-xs">
+                    <i class="las la-file-csv"></i> Export Ledger CSV
+                </a>
+            </div>
+            <div class="overflow-x-auto max-h-[380px] overflow-y-auto">
+                <table class="w-full whitespace-nowrap text-xs sm:text-sm">
+                    <thead>
+                        <tr class="bg-secondary/5">
+                            <th class="px-4 py-2.5 text-start">Date</th>
+                            <th class="px-4 py-2.5 text-start">Category</th>
+                            <th class="px-4 py-2.5 text-start">Reference</th>
+                            <th class="px-4 py-2.5 text-start">Details</th>
+                            <th class="px-4 py-2.5 text-end">Amount</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @forelse ($ledger['entries'] as $entry)
+                            <tr class="even:bg-secondary/5">
+                                <td class="px-4 py-2 text-xs text-n100">{{ $entry['date_label'] }}</td>
+                                <td class="px-4 py-2 font-medium">{{ $entry['category'] }}</td>
+                                <td class="px-4 py-2 font-mono text-xs">{{ $entry['reference'] }}</td>
+                                <td class="px-4 py-2 text-xs">{{ $entry['description'] }}</td>
+                                <td class="px-4 py-2 text-end font-semibold {{ $entry['direction'] === 'credit' ? 'text-[#10B981]' : 'text-error' }}">
+                                    {{ $entry['direction'] === 'credit' ? '+' : '-' }}₦{{ number_format((float) $entry['amount'], 2) }}
+                                </td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="5" class="px-4 py-6 text-center text-n100">No ledger movements recorded yet.</td></tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    @endif
 </div>
 @endsection

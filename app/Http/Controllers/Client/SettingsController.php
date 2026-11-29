@@ -77,8 +77,9 @@ class SettingsController extends Controller
         $client = $request->user();
         $pendingSecret = $request->session()->get('2fa_setup_secret');
         $qrSvg = $pendingSecret ? $twoFactor->getQrCodeSvg($client->email, $pendingSecret) : null;
+        $passkeys = $client->passkeys()->orderByDesc('id')->get();
 
-        return view('client.settings-security', compact('client', 'pendingSecret', 'qrSvg'));
+        return view('client.settings-security', compact('client', 'pendingSecret', 'qrSvg', 'passkeys'));
     }
 
     public function generateTwoFactor(Request $request, TwoFactorService $twoFactor): RedirectResponse

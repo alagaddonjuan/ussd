@@ -1,5 +1,8 @@
 @php
     $authUser = auth()->user();
+    $workspaceOwner = $authUser?->workspaceOwner();
+    $workspaceRole = $authUser?->workspaceRoleName() ?? 'Owner';
+    $isSharedWorkspace = $authUser && $workspaceOwner && (int) $authUser->id !== (int) $workspaceOwner->id;
 @endphp
 <aside id="sidebar" class="sidebar glass-sidebar">
     <div class="sidebar-inner relative">
@@ -145,17 +148,24 @@
 
                 <div class="px-4">
                     <div class="balance-part">
-                        <p class="border-t-2 border-dashed border-primary/20 py-4 text-xs font-semibold lg:py-6">
-                            Wallet Summary
-                        </p>
+                        <div class="border-t-2 border-dashed border-primary/20 py-4 text-xs font-semibold lg:py-6 flex items-center justify-between gap-2">
+                            <span>Wallet Summary</span>
+                            <span class="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">{{ $workspaceRole }}</span>
+                        </div>
+                        @if ($isSharedWorkspace && ! $authUser->isAdmin())
+                            <div class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-3 py-2 text-[11px]">
+                                <span class="truncate font-medium text-[#B45309]">Shared: {{ $workspaceOwner->business_name ?: $workspaceOwner->name }}</span>
+                                <a href="{{ route('team.index') }}" class="font-semibold text-primary underline shrink-0">Switch</a>
+                            </div>
+                        @endif
                         <ul class="space-y-2">
                             <li class="flex items-center justify-between rounded-xl bg-primary/5 px-4 py-3">
                                 <span class="text-xs text-n100">Tokens</span>
-                                <span class="font-semibold text-primary">₦{{ number_format((float) ($authUser?->token_balance ?? 0), 2) }}</span>
+                                <span class="font-semibold text-primary">₦{{ number_format((float) ($workspaceOwner?->token_balance ?? 0), 2) }}</span>
                             </li>
                             <li class="flex items-center justify-between rounded-xl bg-secondary/5 px-4 py-3">
                                 <span class="text-xs text-n100">USSD</span>
-                                <span class="font-semibold">{{ $authUser?->ussd_code ?: 'Unassigned' }}</span>
+                                <span class="font-semibold">{{ $workspaceOwner?->ussd_code ?: 'Unassigned' }}</span>
                             </li>
                             <li>
                                 <a href="{{ route('billing.index') }}" class="btn-primary mt-2 flex w-full justify-center text-sm">
