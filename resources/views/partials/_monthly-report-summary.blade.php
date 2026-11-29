@@ -55,10 +55,27 @@
                 ₦{{ number_format($summary['remaining_balance'], 2) }}
             </h4>
             <p class="text-[11px] text-n100 mt-1">
-                Period Top-Ups: ₦{{ number_format($summary['period_top_ups'], 2) }}
+                Period Top-Ups ({{ $summary['period_top_up_count'] ?? 0 }}): ₦{{ number_format($summary['period_top_ups'], 2) }}
+                @if (!empty($summary['last_top_up']))
+                    <br>Last Top-Up: ₦{{ number_format($summary['last_top_up']['amount'], 2) }} ({{ $summary['last_top_up']['date'] }})
+                @endif
             </p>
         </div>
     </div>
+
+    @if (($summary['period_top_up_count'] ?? 0) > 1 && !empty($summary['period_top_up_items']))
+        <div class="rounded-2xl border border-n30 bg-n0 px-4 py-3 text-xs">
+            <div class="font-semibold mb-1.5 text-primary">Credited Top-Ups Included in Period (₦{{ number_format($summary['period_top_ups'], 2) }})</div>
+            <div class="flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-n100">
+                @foreach ($summary['period_top_up_items'] as $creditItem)
+                    <span>
+                        <strong>₦{{ number_format($creditItem['credited_amount'], 2) }}</strong>
+                        ({{ $creditItem['date'] }} &bull; {{ strtoupper($creditItem['gateway']) }}@if ($creditItem['reference'] !== '') &bull; {{ $creditItem['reference'] }}@endif)
+                    </span>
+                @endforeach
+            </div>
+        </div>
+    @endif
 
     @if (($summary['period_maintenance'] ?? 0) > 0 || ($summary['period_sms_spend'] ?? 0) > 0 || ($summary['period_airtime_spend'] ?? 0) > 0 || ($summary['outside_period_ussd_sessions'] ?? 0) > 0)
         <div class="rounded-2xl border border-n30 bg-n0 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">

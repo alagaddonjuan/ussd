@@ -1385,5 +1385,53 @@ class AdminPortalTest extends TestCase
         $this->assertStringContainsString('NGN 198.00', $allS1);
         $this->assertStringContainsString('ATUid_prior_backlog_1', $allS2);
         $this->assertStringContainsString('ATUid_legacy_null_created', $allS2);
+
+        // 6) Verify wallet credit calculation prefers actual tokens_purchased when gross amount includes fees/VAT,
+        // and clearly separates Last Top-Up vs Period Top-Ups Breakdown when multiple credits exist.
+        Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'credit',
+            'reference' => 'TOPUP-EARLIER-50K',
+            'amount' => 50000.00,
+            'tokens_purchased' => 50000,
+            'status' => 'success',
+            'gateway' => 'paystack',
+            'created_at' => $monthStart->copy()->addHours(2),
+        ]);
+
+        Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'credit',
+            'reference' => 'TOPUP-LAST-800K',
+            'amount' => 943715.00,
+            'tokens_purchased' => 800000,
+            'status' => 'success',
+            'gateway' => 'paystack',
+            'created_at' => $monthStart->copy()->addDays(4)->setTime(12, 0),
+        ]);
+
+        $this->actingAs($client)->get("/reports/monthly?month={$currentYm}")
+            ->assertOk()
+            ->assertSee('Period Top-Ups (2): ₦850,000.00')
+            ->assertSee('Last Top-Up: ₦800,000.00')
+            ->assertSee('TOPUP-LAST-800K')
+            ->assertSee('TOPUP-EARLIER-50K')
+            ->assertDontSee('943,715.00');
+
+        $topupXlsx = $this->actingAs($client)->get("/reports/monthly/download?month={$currentYm}")
+            ->assertOk();
+        $topupPath = $topupXlsx->baseResponse->getFile()->getPathname();
+        $zipTopup = new \ZipArchive();
+        $this->assertTrue($zipTopup->open($topupPath) === true);
+        $topupS1 = (string) $zipTopup->getFromName('xl/worksheets/sheet1.xml');
+        $zipTopup->close();
+        @unlink($topupPath);
+
+        $this->assertStringContainsString('Top-Ups Credited in Period (2 tx)', $topupS1);
+        $this->assertStringContainsString('NGN 850,000.00', $topupS1);
+        $this->assertStringContainsString('Last Top-Up Recorded', $topupS1);
+        $this->assertStringContainsString('NGN 800,000.00', $topupS1);
+        $this->assertStringContainsString('Period Top-Ups Breakdown', $topupS1);
+        $this->assertStringNotContainsString('943,715', $topupS1);
     }
 }

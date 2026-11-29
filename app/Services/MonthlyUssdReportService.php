@@ -306,12 +306,45 @@ class MonthlyUssdReportService
         $avgDurationSec = $durationCount > 0 ? round(($durationSum / $durationCount) / 1000, 1) : 0.0;
         $avgHops = $totalSessions > 0 ? round($totalHops / $totalSessions, 1) : 0.0;
 
-        $periodTopUps = round((float) Transaction::query()
+        $periodCreditRows = Transaction::query()
             ->where('client_id', $client->id)
             ->where('type', 'credit')
             ->whereIn(DB::raw('LOWER(status)'), ['success'])
             ->when(! $allDates, fn ($q) => $q->whereBetween('created_at', [$startStr, $endStr]))
-            ->sum('amount'), 2);
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get(['id', 'reference', 'amount', 'tokens_purchased', 'gateway', 'notes', 'created_at']);
+
+        $periodTopUpItems = [];
+        $periodTopUps = 0.0;
+        foreach ($periodCreditRows as $tx) {
+            $credited = $this->resolveCreditedTopUpAmount($tx);
+            $periodTopUps = round($periodTopUps + $credited, 2);
+            $periodTopUpItems[] = [
+                'date' => $tx->created_at ? Carbon::parse($tx->created_at)->format('Y-m-d H:i') : '—',
+                'reference' => (string) ($tx->reference ?? ''),
+                'gateway' => (string) ($tx->gateway ?: 'manual'),
+                'amount_paid' => round((float) $tx->amount, 2),
+                'credited_amount' => $credited,
+                'notes' => (string) ($tx->notes ?? ''),
+            ];
+        }
+
+        $latestCreditTx = $periodCreditRows->first() ?? Transaction::query()
+            ->where('client_id', $client->id)
+            ->where('type', 'credit')
+            ->whereIn(DB::raw('LOWER(status)'), ['success'])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->first(['id', 'reference', 'amount', 'tokens_purchased', 'gateway', 'notes', 'created_at']);
+
+        $lastTopUp = $latestCreditTx ? [
+            'amount' => $this->resolveCreditedTopUpAmount($latestCreditTx),
+            'amount_paid' => round((float) $latestCreditTx->amount, 2),
+            'date' => $latestCreditTx->created_at ? Carbon::parse($latestCreditTx->created_at)->format('M j, Y') : '—',
+            'reference' => (string) ($latestCreditTx->reference ?? ''),
+            'gateway' => (string) ($latestCreditTx->gateway ?: 'manual'),
+        ] : null;
 
         $periodMaintenance = round((float) Transaction::query()
             ->where('client_id', $client->id)
@@ -376,6 +409,9 @@ class MonthlyUssdReportService
             'avg_hops' => $avgHops,
             'remaining_balance' => round((float) $client->token_balance, 2),
             'period_top_ups' => $periodTopUps,
+            'period_top_up_count' => count($periodTopUpItems),
+            'period_top_up_items' => array_slice($periodTopUpItems, 0, 25),
+            'last_top_up' => $lastTopUp,
             'period_maintenance' => $periodMaintenance,
             'period_sms_spend' => $periodSmsSpend,
             'period_airtime_spend' => $periodAirtimeSpend,
@@ -492,7 +528,7 @@ class MonthlyUssdReportService
             ];
         }
 
-        $summaryRows = array_merge($summaryRows, [
+        $topUpSummaryRows = [
             [
                 ['value' => '', 'style' => 0],
                 ['value' => 'Remaining Wallet Balance', 'style' => 5],
@@ -500,9 +536,44 @@ class MonthlyUssdReportService
             ],
             [
                 ['value' => '', 'style' => 0],
-                ['value' => 'Top-Ups Credited in Period', 'style' => 4],
+                ['value' => 'Top-Ups Credited in Period ('.$summary['period_top_up_count'].' tx)', 'style' => 4],
                 ['value' => 'NGN '.number_format($summary['period_top_ups'], 2), 'style' => 4],
             ],
+        ];
+
+        if (! empty($summary['last_top_up'])) {
+            $lt = $summary['last_top_up'];
+            $topUpSummaryRows[] = [
+                ['value' => '', 'style' => 0],
+                ['value' => 'Last Top-Up Recorded', 'style' => 5],
+                ['value' => 'NGN '.number_format($lt['amount'], 2).' ('.$lt['date'].($lt['reference'] !== '' ? ' · '.$lt['reference'] : '').')', 'style' => 4],
+            ];
+        }
+
+        if ($summary['period_top_up_count'] > 1) {
+            $topUpSummaryRows[] = [];
+            $topUpSummaryRows[] = [
+                ['value' => '', 'style' => 0],
+                ['value' => 'Period Top-Ups Breakdown', 'style' => 7],
+            ];
+            $topUpSummaryRows[] = [
+                ['value' => '', 'style' => 0],
+                ['value' => 'Date / Gateway', 'style' => 2],
+                ['value' => 'Reference', 'style' => 2],
+                ['value' => 'Credited Amount (NGN)', 'style' => 2],
+            ];
+            foreach ($summary['period_top_up_items'] as $idx => $item) {
+                $st = ($idx % 2 === 1) ? 5 : 4;
+                $topUpSummaryRows[] = [
+                    ['value' => '', 'style' => 0],
+                    ['value' => $item['date'].' ('.strtoupper($item['gateway']).')', 'style' => $st],
+                    ['value' => $item['reference'], 'style' => $st],
+                    ['value' => 'NGN '.number_format($item['credited_amount'], 2), 'style' => $st],
+                ];
+            }
+        }
+
+        $summaryRows = array_merge($summaryRows, $topUpSummaryRows, [
             [],
             [
                 ['value' => '', 'style' => 0],
@@ -803,6 +874,18 @@ class MonthlyUssdReportService
             'generated' => count($files),
             'files' => $files,
         ];
+    }
+
+    protected function resolveCreditedTopUpAmount(Transaction $tx): float
+    {
+        $amount = round((float) $tx->amount, 2);
+        $tokens = (int) ($tx->tokens_purchased ?? 0);
+
+        if ($tokens > 0 && abs($tokens - $amount) >= 1.0) {
+            return round((float) $tokens, 2);
+        }
+
+        return $amount;
     }
 
     protected function formatReportPhone(string $rawPhone): string
