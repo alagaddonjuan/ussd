@@ -211,7 +211,7 @@
                         @endif
                     </td>
                     <td class="px-2.5 py-2.5 text-end text-xs whitespace-nowrap">
-                        <div class="text-n100">{{ optional($log->created_at)->format('M d, H:i') }}</div>
+                        <div class="text-n100">{{ optional($log->effectiveTimestamp())->format('M d, H:i') }}</div>
                         <div class="mt-1 flex items-center justify-end gap-1">
                             <button type="button"
                                 class="btn-outline py-0.5 px-2 text-[10px] js-view-ussd-details"

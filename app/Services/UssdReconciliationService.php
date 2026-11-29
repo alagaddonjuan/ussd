@@ -57,9 +57,20 @@ class UssdReconciliationService
             ];
         }
 
+        $dateColIndex = $headerMap['date'] ?? 0;
+        $rawDates = [];
+        for ($i = $startIndex; $i < count($rows); $i++) {
+            $cols = $this->repairSplitDateColumns($rows[$i], $expectedCols, $dateColIndex);
+            $rawDate = $this->col($cols, $headerMap['date'] ?? null);
+            if ($rawDate !== '') {
+                $rawDates[] = $rawDate;
+            }
+        }
+        $preferDayFirst = $this->detectPreferDayFirst($rawDates);
+
         $parsed = [];
         for ($i = $startIndex; $i < count($rows); $i++) {
-            $cols = $this->repairSplitDateColumns($rows[$i], $expectedCols);
+            $cols = $this->repairSplitDateColumns($rows[$i], $expectedCols, $dateColIndex);
             if (count($cols) < 3) {
                 continue;
             }
@@ -86,7 +97,7 @@ class UssdReconciliationService
             $parsed[] = [
                 'row_num' => $i + 1,
                 'raw_date' => $rawDate,
-                'timestamp' => $this->parseDate($rawDate),
+                'timestamp' => $this->parseDate($rawDate, $preferDayFirst),
                 'service_code' => $serviceCode,
                 'phone_number' => $this->normalizePhoneDisplay($phone),
                 'phone_key' => $this->phoneKey($phone),
@@ -400,7 +411,7 @@ class UssdReconciliationService
                     $updateIds = array_values(array_unique(array_map(fn ($it) => (int) $it['log']->id, $updateItems)));
                     $lockedMap = UssdLog::query()
                         ->whereIn('id', $updateIds)
-                        ->get(['id', 'client_id', 'session_id', 'cost', 'client_price', 'upstream_cost', 'duration_ms', 'hops', 'status', 'gateway_error'])
+                        ->get(['id', 'client_id', 'session_id', 'cost', 'client_price', 'upstream_cost', 'duration_ms', 'hops', 'status', 'gateway_error', 'created_at', 'logged_at'])
                         ->keyBy('id');
 
                     foreach ($updateItems as $item) {
@@ -428,7 +439,7 @@ class UssdReconciliationService
                             $totalDeltaCharged += $delta;
                         }
 
-                        UssdLog::query()->whereKey($lockedLog->id)->update([
+                        $updatePayload = [
                             'cost' => $expectedCharge,
                             'client_price' => $expectedCharge,
                             'upstream_cost' => $atCost,
@@ -437,7 +448,16 @@ class UssdReconciliationService
                             'status' => $at['status'] ?: $lockedLog->status,
                             'gateway_error' => $at['error_message'] !== '' ? $at['error_message'] : $lockedLog->gateway_error,
                             'reconciled_at' => $now,
-                        ]);
+                        ];
+
+                        if ($lockedLog->created_at === null) {
+                            $updatePayload['created_at'] = $at['timestamp'] ?? $lockedLog->logged_at ?? $now;
+                        }
+                        if ($lockedLog->logged_at === null) {
+                            $updatePayload['logged_at'] = $at['timestamp'] ?? $lockedLog->created_at ?? $now;
+                        }
+
+                        UssdLog::query()->whereKey($lockedLog->id)->update($updatePayload);
 
                         // Clean any leftover unbilled 0-cost duplicate row for the same (client_id, session_id)
                         $sid = trim((string) ($lockedLog->session_id ?? ''));
@@ -558,7 +578,7 @@ class UssdReconciliationService
         $cols = [
             'id', 'client_id', 'phone_number', 'session_id', 'service_code',
             'cost', 'client_price', 'upstream_cost', 'hops', 'duration_ms',
-            'network_name', 'status', 'gateway_error', 'reconciled_at', 'created_at',
+            'network_name', 'status', 'gateway_error', 'reconciled_at', 'created_at', 'logged_at',
         ];
 
         $bySession = [];
@@ -612,7 +632,8 @@ class UssdReconciliationService
                 ->orderByDesc('id');
 
             if ($minTs !== null && $maxTs !== null) {
-                $q->whereBetween('created_at', [
+                $tsExpr = UssdLog::effectiveTimestampSql();
+                $q->whereRaw("{$tsExpr} BETWEEN ? AND ?", [
                     $minTs->copy()->subHours(48)->format('Y-m-d H:i:s'),
                     $maxTs->copy()->addHours(48)->format('Y-m-d H:i:s'),
                 ]);
@@ -684,8 +705,9 @@ class UssdReconciliationService
                 : 5000;
 
             $timeDiff = 999999;
-            if ($targetTs && $log->created_at) {
-                $rawDiff = abs($log->created_at->diffInSeconds($targetTs));
+            $logTs = $log->effectiveTimestamp();
+            if ($targetTs && $logTs) {
+                $rawDiff = abs($logTs->diffInSeconds($targetTs));
                 $modDiff = min($rawDiff % 3600, 3600 - ($rawDiff % 3600));
                 $timeDiff = $rawDiff <= 900 ? $rawDiff : ($rawDiff <= 43200 ? 1000 + $modDiff : $rawDiff);
             }
@@ -751,25 +773,66 @@ class UssdReconciliationService
     }
 
     /**
-     * Rejoin unquoted "Month DD, YYYY ..." date cells split on the comma inside CSV rows.
+     * Rejoin unquoted "Month DD, YYYY ..." (or "Month DD, YYYY, HH:MM AM") date cells split on commas inside CSV rows.
      *
      * @param  array<int, string>  $cols
      * @return array<int, string>
      */
-    protected function repairSplitDateColumns(array $cols, int $expectedCols): array
+    protected function repairSplitDateColumns(array $cols, int $expectedCols, int $dateIndex = 0): array
     {
-        if (
-            count($cols) > $expectedCols
-            && isset($cols[0], $cols[1])
-            && preg_match('/^[A-Za-z]+\s+\d{1,2}$/', $cols[0])
-            && preg_match('/^\d{4}\b/', $cols[1])
-        ) {
-            $merged = $cols[0].', '.$cols[1];
+        if (count($cols) > $expectedCols && isset($cols[$dateIndex], $cols[$dateIndex + 1])) {
+            if (preg_match('/^[A-Za-z]+\s+\d{1,2}$/', $cols[$dateIndex]) && preg_match('/^\d{4}\b/', $cols[$dateIndex + 1])) {
+                $merged = $cols[$dateIndex].', '.$cols[$dateIndex + 1];
+                $repaired = array_values(array_merge(
+                    array_slice($cols, 0, $dateIndex),
+                    [$merged],
+                    array_slice($cols, $dateIndex + 2)
+                ));
 
-            return array_values(array_merge([$merged], array_slice($cols, 2)));
+                if (
+                    count($repaired) > $expectedCols
+                    && isset($repaired[$dateIndex + 1])
+                    && preg_match('/^\d{1,2}:\d{2}/', $repaired[$dateIndex + 1])
+                ) {
+                    $repaired[$dateIndex] = $repaired[$dateIndex].' '.$repaired[$dateIndex + 1];
+                    $repaired = array_values(array_merge(
+                        array_slice($repaired, 0, $dateIndex + 1),
+                        array_slice($repaired, $dateIndex + 2)
+                    ));
+                }
+
+                return $repaired;
+            }
         }
 
         return $cols;
+    }
+
+    /**
+     * @param  array<int, string>  $rawDates
+     */
+    protected function detectPreferDayFirst(array $rawDates): bool
+    {
+        $sawDayFirstOnly = false;
+        $sawMonthFirstOnly = false;
+
+        foreach ($rawDates as $raw) {
+            if (preg_match('/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/', trim($raw), $m) === 1) {
+                $p1 = (int) $m[1];
+                $p2 = (int) $m[2];
+                if ($p1 > 12) {
+                    $sawDayFirstOnly = true;
+                } elseif ($p2 > 12) {
+                    $sawMonthFirstOnly = true;
+                }
+            }
+        }
+
+        if ($sawMonthFirstOnly && ! $sawDayFirstOnly) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -784,14 +847,45 @@ class UssdReconciliationService
         return trim((string) $cols[$index]);
     }
 
-    protected function parseDate(string $rawDate): ?Carbon
+    protected function parseDate(string $rawDate, bool $preferDayFirst = true): ?Carbon
     {
-        if ($rawDate === '') {
+        $raw = trim($rawDate);
+        if ($raw === '') {
             return null;
         }
 
+        if (preg_match('/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})(?:\s+(.+))?$/', $raw, $m) === 1) {
+            $p1 = (int) $m[1];
+            $p2 = (int) $m[2];
+            $year = (int) $m[3];
+            $timePart = trim((string) ($m[4] ?? ''));
+
+            if ($p1 > 12 && $p2 <= 12) {
+                $day = $p1;
+                $month = $p2;
+            } elseif ($p2 > 12 && $p1 <= 12) {
+                $month = $p1;
+                $day = $p2;
+            } elseif ($preferDayFirst) {
+                $day = $p1;
+                $month = $p2;
+            } else {
+                $month = $p1;
+                $day = $p2;
+            }
+
+            if ($month >= 1 && $month <= 12 && $day >= 1 && $day <= 31) {
+                try {
+                    $isoDate = sprintf('%04d-%02d-%02d', $year, $month, $day);
+
+                    return Carbon::parse($timePart !== '' ? "{$isoDate} {$timePart}" : $isoDate);
+                } catch (\Throwable) {
+                }
+            }
+        }
+
         try {
-            return Carbon::parse($rawDate);
+            return Carbon::parse($raw);
         } catch (\Throwable) {
             return null;
         }

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -52,6 +53,74 @@ class UssdLog extends Model
         return $this->belongsTo(Client::class, 'client_id');
     }
 
+    public static function effectiveTimestampSql(?string $alias = null): string
+    {
+        $p = $alias ? "{$alias}." : '';
+
+        return "COALESCE(CASE WHEN {$p}created_at IS NULL THEN {$p}logged_at WHEN {$p}logged_at IS NOT NULL AND {$p}logged_at < {$p}created_at THEN {$p}logged_at ELSE {$p}created_at END, {$p}reconciled_at)";
+    }
+
+    public static function effectiveBilledSql(?string $alias = null): string
+    {
+        $p = $alias ? "{$alias}." : '';
+
+        return "COALESCE(NULLIF({$p}client_price, 0), NULLIF({$p}cost, 0), 0)";
+    }
+
+    public static function resolveBilledAmount(mixed $clientPrice, mixed $cost): float
+    {
+        $cp = (float) ($clientPrice ?? 0);
+        if ($cp > 0) {
+            return round($cp, 4);
+        }
+
+        $c = (float) ($cost ?? 0);
+
+        return $c > 0 ? round($c, 4) : 0.0;
+    }
+
+    public static function resolveEffectiveTimestamp(mixed $createdAt, mixed $loggedAt, mixed $reconciledAt = null): ?Carbon
+    {
+        $c = self::parseTimestamp($createdAt);
+        $l = self::parseTimestamp($loggedAt);
+
+        if ($c === null) {
+            return $l ?? self::parseTimestamp($reconciledAt);
+        }
+
+        if ($l !== null && $l->lt($c)) {
+            return $l;
+        }
+
+        return $c;
+    }
+
+    protected static function parseTimestamp(mixed $value): ?Carbon
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if ($value instanceof Carbon) {
+            return $value->copy();
+        }
+
+        if ($value instanceof \DateTimeInterface) {
+            return Carbon::instance($value);
+        }
+
+        try {
+            return Carbon::parse((string) $value);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    public function effectiveTimestamp(): ?Carbon
+    {
+        return static::resolveEffectiveTimestamp($this->created_at, $this->logged_at, $this->reconciled_at);
+    }
+
     public function isReconciled(): bool
     {
         return $this->reconciled_at !== null || (float) ($this->upstream_cost ?? 0) > 0;
@@ -59,7 +128,7 @@ class UssdLog extends Model
 
     public function effectiveBilled(): float
     {
-        return round((float) ($this->client_price ?? $this->cost ?? 0), 2);
+        return round(static::resolveBilledAmount($this->client_price, $this->cost), 2);
     }
 
     public function margin(): float
@@ -78,7 +147,7 @@ class UssdLog extends Model
             return array_values($this->hops_trace);
         }
 
-        $startTime = optional($this->created_at ?? $this->logged_at)->format('M d, Y g:i A') ?: '—';
+        $startTime = optional($this->effectiveTimestamp())->format('M d, Y g:i A') ?: '—';
         $rawPath = trim((string) ($this->final_user_string ?? $this->session_data ?? ''));
         $segments = ($rawPath === '' || $rawPath === 'Main Menu' || $rawPath === 'Session Event' || $rawPath === 'Verified via AT CSV')
             ? []

@@ -572,7 +572,7 @@ class AdminController extends Controller
             'id' => $ussdLog->id,
             'is_admin' => true,
             'client_name' => $ussdLog->client?->name ?? 'N/A',
-            'date' => optional($ussdLog->created_at)->format('F j, Y g:i A') ?: '—',
+            'date' => optional($ussdLog->effectiveTimestamp())->format('F j, Y g:i A') ?: '—',
             'service_code' => $ussdLog->service_code ?: '—',
             'phone_number' => $ussdLog->phone_number ?: '—',
             'carrier' => $ussdLog->network_name ?: '—',
@@ -832,7 +832,14 @@ class AdminController extends Controller
         );
 
         $summary = $selectedClient
-            ? $reports->buildSummary($selectedClient, $period['start'], $period['end'], true)
+            ? $reports->buildSummary(
+                $selectedClient,
+                $period['start'],
+                $period['end'],
+                true,
+                true,
+                (bool) ($period['is_all'] ?? false)
+            )
             : null;
         $months = $reports->availableMonths($selectedClient?->id);
 
@@ -868,7 +875,8 @@ class AdminController extends Controller
                 $period['start'],
                 $period['end'],
                 $period['label'],
-                $period['short_label']
+                $period['short_label'],
+                (bool) ($period['is_all'] ?? false)
             );
         } catch (\Throwable $e) {
             Log::error('Failed generating admin monthly XLSX report', [
@@ -919,7 +927,11 @@ class AdminController extends Controller
         $filteredSummaryQuery = (clone $ussdBaseQuery)->setEagerLoads([]);
         $this->applyUssdStatusFilter($ussdBaseQuery, $statusFilter);
 
+        $tsExpr = UssdLog::effectiveTimestampSql();
+        $billedSql = UssdLog::effectiveBilledSql();
+
         $ussdLogs = (clone $ussdBaseQuery)
+            ->orderByRaw("{$tsExpr} DESC")
             ->orderByDesc('id')
             ->paginate(30)
             ->withPath(route('admin.logs'))
@@ -933,10 +945,10 @@ class AdminController extends Controller
 
         $summaryRow = (clone $filteredSummaryQuery)
             ->selectRaw('COUNT(*) as total_sessions')
-            ->selectRaw('COALESCE(SUM(COALESCE(client_price, cost, 0)), 0) as total_billed')
+            ->selectRaw("COALESCE(SUM({$billedSql}), 0) as total_billed")
             ->selectRaw('COALESCE(SUM(COALESCE(upstream_cost, 0)), 0) as total_upstream')
             ->selectRaw('SUM(CASE WHEN reconciled_at IS NULL AND COALESCE(upstream_cost, 0) <= 0 THEN 1 ELSE 0 END) as unreconciled_count')
-            ->selectRaw('SUM(CASE WHEN COALESCE(client_price, cost, 0) <= 0 THEN 1 ELSE 0 END) as zero_cost_count')
+            ->selectRaw("SUM(CASE WHEN {$billedSql} <= 0 THEN 1 ELSE 0 END) as zero_cost_count")
             ->selectRaw("SUM(CASE WHEN LOWER(COALESCE(status, '')) IN ('failed', 'rejected', 'incomplete') OR gateway_error IS NOT NULL THEN 1 ELSE 0 END) as failed_count")
             ->first();
 
@@ -992,6 +1004,8 @@ class AdminController extends Controller
 
     protected function buildFilteredUssdQuery(string $search, string $statusFilter, string $dateFrom, string $dateTo)
     {
+        $tsExpr = UssdLog::effectiveTimestampSql();
+
         return UssdLog::query()
             ->with('client')
             ->when($search !== '', function ($q) use ($search): void {
@@ -1003,15 +1017,17 @@ class AdminController extends Controller
                         ->orWhereHas('client', fn ($cq) => $cq->where('name', 'like', "%{$search}%"));
                 });
             })
-            ->when($dateFrom !== '', fn ($q) => $q->where('created_at', '>=', "{$dateFrom} 00:00:00"))
-            ->when($dateTo !== '', fn ($q) => $q->where('created_at', '<=', "{$dateTo} 23:59:59"));
+            ->when($dateFrom !== '', fn ($q) => $q->whereRaw("{$tsExpr} >= ?", ["{$dateFrom} 00:00:00"]))
+            ->when($dateTo !== '', fn ($q) => $q->whereRaw("{$tsExpr} <= ?", ["{$dateTo} 23:59:59"]));
     }
 
     protected function applyUssdStatusFilter($query, string $statusFilter): void
     {
+        $billedSql = UssdLog::effectiveBilledSql();
+
         match ($statusFilter) {
             'unreconciled' => $query->whereNull('reconciled_at')->where(fn ($q) => $q->whereNull('upstream_cost')->orWhere('upstream_cost', '<=', 0)),
-            'zero_cost' => $query->whereRaw('COALESCE(client_price, cost, 0) <= 0'),
+            'zero_cost' => $query->whereRaw("{$billedSql} <= 0"),
             'incomplete' => $query->whereRaw("LOWER(COALESCE(status, '')) = 'incomplete'"),
             'failed' => $query->where(fn ($q) => $q->whereRaw("LOWER(COALESCE(status, '')) IN ('failed', 'rejected')")->orWhereNotNull('gateway_error')),
             'success' => $query->whereRaw("LOWER(COALESCE(status, '')) = 'success'"),
@@ -1067,7 +1083,8 @@ class AdminController extends Controller
             $this->applyUssdStatusFilter($query, $statusFilter);
 
             $hasFilters = $search !== '' || $statusFilter !== 'all' || $dateFrom !== '' || $dateTo !== '';
-            $rows = $query->orderByDesc('id')->limit($hasFilters ? 10000 : 5000)->get();
+            $tsExpr = UssdLog::effectiveTimestampSql();
+            $rows = $query->orderByRaw("{$tsExpr} DESC")->orderByDesc('id')->limit($hasFilters ? 10000 : 5000)->get();
 
             $suffix = $statusFilter !== 'all' && $statusFilter !== '' ? "_{$statusFilter}" : '';
             $filename = "admin_ussd{$suffix}_report_".now()->format('Ymd_His').'.csv';
@@ -1094,7 +1111,7 @@ class AdminController extends Controller
                     $upstream = (float) ($row->upstream_cost ?? 0);
                     $estimated = $engine->estimateAtUpstreamCost('', (string) ($row->network_name ?: $row->phone_number));
                     fputcsv($out, [
-                        optional($row->created_at)->format('Y-m-d H:i:s') ?? '',
+                        optional($row->effectiveTimestamp())->format('Y-m-d H:i:s') ?? '',
                         (string) ($row->session_id ?? ''),
                         (string) ($row->client?->name ?? 'Unknown'),
                         (string) ($row->service_code ?? ''),

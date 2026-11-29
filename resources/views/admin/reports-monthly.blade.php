@@ -31,9 +31,9 @@
                 data-confirm-label="Generate Archive"
                 data-confirm-tone="primary">
                 @csrf
-                <input type="hidden" name="month" value="{{ $period['month'] }}" />
+                <input type="hidden" name="month" value="{{ ($period['is_all'] ?? false) ? now()->format('Y-m') : $period['month'] }}" />
                 <button type="submit" class="btn-outline py-2 px-4 text-xs">
-                    <i class="las la-cogs"></i> Archive All Clients ({{ $period['month'] }})
+                    <i class="las la-cogs"></i> Archive All Clients ({{ ($period['is_all'] ?? false) ? now()->format('Y-m') : $period['month'] }})
                 </button>
             </form>
         </div>
@@ -80,6 +80,7 @@
             'summary' => $summary,
             'period' => $period,
             'downloadUrl' => $downloadUrl,
+            'fullStatementUrl' => route('admin.reports.monthly', ['client_id' => $selectedClient->id, 'month' => 'all']),
             'showAdminMetrics' => true,
         ])
     @else

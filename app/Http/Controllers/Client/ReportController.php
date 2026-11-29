@@ -21,7 +21,14 @@ class ReportController extends Controller
             $request->query('date_to')
         );
 
-        $summary = $reports->buildSummary($client, $period['start'], $period['end'], false);
+        $summary = $reports->buildSummary(
+            $client,
+            $period['start'],
+            $period['end'],
+            false,
+            true,
+            (bool) ($period['is_all'] ?? false)
+        );
         $months = $reports->availableMonths($client->id);
 
         return view('client.reports-monthly', [
@@ -47,7 +54,8 @@ class ReportController extends Controller
                 $period['start'],
                 $period['end'],
                 $period['label'],
-                $period['short_label']
+                $period['short_label'],
+                (bool) ($period['is_all'] ?? false)
             );
         } catch (\Throwable $e) {
             Log::error('Failed generating client monthly XLSX report', [

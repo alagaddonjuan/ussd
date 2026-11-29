@@ -51,6 +51,7 @@
         'summary' => $summary,
         'period' => $period,
         'downloadUrl' => $downloadUrl,
+        'fullStatementUrl' => route('reports.monthly', ['month' => 'all']),
         'showAdminMetrics' => false,
     ])
 </div>

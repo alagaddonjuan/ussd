@@ -1223,4 +1223,167 @@ class AdminPortalTest extends TestCase
         $this->assertStringContainsString('Ctrl&amp;&lt;Tag&gt;', $sheet2);
         $this->assertStringContainsString('xml:space="preserve"', $sheet2);
     }
+
+    public function test_monthly_report_includes_logged_at_dates_nonzero_cost_fallback_reconciled_charges_and_all_dates(): void
+    {
+        $tier = PricingTier::create([
+            'tier_name' => 'Basic',
+            'description' => '4x rate',
+        ]);
+
+        $admin = Client::create([
+            'name' => 'Billing Admin',
+            'email' => 'admin-dates@example.test',
+            'password' => bcrypt('secret123'),
+            'api_key' => 'adm_dates_123',
+            'is_admin' => true,
+            'status' => 'active',
+        ]);
+
+        $client = Client::create([
+            'name' => 'Lottery Reconciliation Fixed',
+            'email' => 'lottery-dates@example.test',
+            'password' => bcrypt('secret123'),
+            'api_key' => 'cli_dates_123',
+            'ussd_code' => '*347*888#',
+            'token_balance' => 105161.00,
+            'pricing_tier_id' => $tier->id,
+            'is_admin' => false,
+            'status' => 'active',
+        ]);
+
+        $monthStart = now()->startOfMonth();
+        $currentYm = $monthStart->format('Y-m');
+        $prevMonthTs = $monthStart->copy()->subMonthNoOverflow()->addDays(9)->setTime(11, 30);
+
+        // 1) Legacy row with NULL created_at, logged_at inside current month, and client_price=0.00 default masking cost=48.00
+        \Illuminate\Support\Facades\DB::table('ussd_logs')->insert([
+            'client_id' => $client->id,
+            'phone_number' => '+2348077574263',
+            'session_id' => 'ATUid_legacy_null_created',
+            'service_code' => '*347*888#',
+            'session_data' => '1',
+            'cost' => 48.00,
+            'client_price' => 0.00,
+            'upstream_cost' => 12.00,
+            'hops' => 2,
+            'network_name' => 'Glo Nigeria',
+            'status' => 'Success',
+            'created_at' => null,
+            'logged_at' => $monthStart->copy()->addDays(2)->setTime(9, 15),
+            'reconciled_at' => now(),
+        ]);
+
+        // 2) Migration-skewed row where created_at was stamped today but real session date in logged_at is Day 4 of current month
+        $day4Ts = $monthStart->copy()->addDays(3)->setTime(16, 40);
+        \Illuminate\Support\Facades\DB::table('ussd_logs')->insert([
+            'client_id' => $client->id,
+            'phone_number' => '+2348061283319',
+            'session_id' => 'ATUid_skewed_created',
+            'service_code' => '*347*888#',
+            'session_data' => '1*2',
+            'cost' => 30.00,
+            'client_price' => 30.00,
+            'upstream_cost' => 7.50,
+            'hops' => 1,
+            'network_name' => 'MTN Nigeria',
+            'status' => 'Success',
+            'created_at' => now(),
+            'logged_at' => $day4Ts,
+            'reconciled_at' => now(),
+        ]);
+
+        // 3) Reconciled session from prior month (deducted from wallet balance earlier/backlog)
+        \Illuminate\Support\Facades\DB::table('ussd_logs')->insert([
+            'client_id' => $client->id,
+            'phone_number' => '+2348034202984',
+            'session_id' => 'ATUid_prior_backlog_1',
+            'service_code' => '*347*888#',
+            'session_data' => '1',
+            'cost' => 60.00,
+            'client_price' => 60.00,
+            'upstream_cost' => 15.00,
+            'hops' => 2,
+            'network_name' => 'MTN Nigeria',
+            'status' => 'Success',
+            'created_at' => $prevMonthTs,
+            'logged_at' => $prevMonthTs,
+            'reconciled_at' => now(),
+        ]);
+
+        // 4) Monthly maintenance fee using gateway='maintenance_fee'
+        Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'debit',
+            'reference' => 'MAINT-TEST-1',
+            'amount' => 159500.00,
+            'tokens_purchased' => 0,
+            'status' => 'success',
+            'gateway' => 'maintenance_fee',
+            'notes' => 'Monthly Maintenance Fee',
+            'created_at' => $monthStart->copy()->addDay(),
+        ]);
+
+        // 5) Reconcile DD/MM/YYYY CSV rows (must keep Day 5 and Day 15 in the target month rather than flipping m/d or falling back to now())
+        $slashCsv = implode("\n", [
+            'Date,SessionId,Service Code,Phone Number,Hops,Duration,Cost,Status',
+            '05/'.$monthStart->format('m/Y').' 10:20,ATUid_dmy_day5,*347*888#,+2348108109371,1,5s,NGN 7.5000,Success',
+            '15/'.$monthStart->format('m/Y').' 14:25,ATUid_dmy_day15,*347*888#,+2348108109371,2,12s,NGN 7.5000,Success',
+        ]);
+        $this->actingAs($admin)->post('/admin/logs/reconcile', [
+            'csv_text' => $slashCsv,
+            'action' => 'apply',
+        ])->assertSessionHas('status');
+
+        $day5Row = UssdLog::query()->where('session_id', 'ATUid_dmy_day5')->firstOrFail();
+        $day15Row = UssdLog::query()->where('session_id', 'ATUid_dmy_day15')->firstOrFail();
+        $this->assertSame($monthStart->format('Y-m').'-05', $day5Row->effectiveTimestamp()->format('Y-m-d'));
+        $this->assertSame($monthStart->format('Y-m').'-15', $day15Row->effectiveTimestamp()->format('Y-m-d'));
+
+        // Current-month report includes legacy NULL created_at (48) + skewed logged_at (30) + DMY day5 (30) + DMY day15 (30) = 138.00
+        // and transparently shows maintenance fee (159,500) + outside-period backlog (60.00).
+        $viewRes = $this->actingAs($client)->get("/reports/monthly?month={$currentYm}")
+            ->assertOk()
+            ->assertSee('NGN 138.00')
+            ->assertSee('159,500.00')
+            ->assertSee('outside-period session(s)')
+            ->assertSee($monthStart->format('Y-m').'-03')
+            ->assertSee($day4Ts->format('Y-m-d'))
+            ->assertSee($monthStart->format('Y-m').'-05')
+            ->assertSee($monthStart->format('Y-m').'-15');
+
+        $monthXlsx = $this->actingAs($client)->get("/reports/monthly/download?month={$currentYm}")
+            ->assertOk();
+        $monthPath = $monthXlsx->baseResponse->getFile()->getPathname();
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($monthPath) === true);
+        $s1 = (string) $zip->getFromName('xl/worksheets/sheet1.xml');
+        $s2 = (string) $zip->getFromName('xl/worksheets/sheet2.xml');
+        $zip->close();
+        @unlink($monthPath);
+
+        $this->assertStringContainsString('NGN 138.00', $s1);
+        $this->assertStringContainsString('AT-Verified / Reconciled Charges', $s1);
+        $this->assertStringContainsString('Monthly Maintenance Fee (Period)', $s1);
+        $this->assertStringContainsString('Outside-Period USSD Charges (In Balance)', $s1);
+        $this->assertStringContainsString('ATUid_legacy_null_created', $s2);
+        $this->assertStringContainsString('NGN 48.0000', $s2);
+        $this->assertStringContainsString('ATUid_dmy_day5', $s2);
+        $this->assertStringContainsString('ATUid_dmy_day15', $s2);
+
+        // Full statement ("month=all") combines current month + prior backlog = 198.00 across 5 sessions
+        $allXlsx = $this->actingAs($admin)->get("/admin/reports-monthly/download?client_id={$client->id}&month=all")
+            ->assertOk();
+        $allPath = $allXlsx->baseResponse->getFile()->getPathname();
+        $zipAll = new \ZipArchive();
+        $this->assertTrue($zipAll->open($allPath) === true);
+        $allS1 = (string) $zipAll->getFromName('xl/worksheets/sheet1.xml');
+        $allS2 = (string) $zipAll->getFromName('xl/worksheets/sheet2.xml');
+        $zipAll->close();
+        @unlink($allPath);
+
+        $this->assertStringContainsString('NGN 198.00', $allS1);
+        $this->assertStringContainsString('ATUid_prior_backlog_1', $allS2);
+        $this->assertStringContainsString('ATUid_legacy_null_created', $allS2);
+    }
 }

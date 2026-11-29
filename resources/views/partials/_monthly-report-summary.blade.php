@@ -37,7 +37,7 @@
             <span class="text-xs font-medium text-n100 block mb-1">Total Adjusted Cost</span>
             <h4 class="h4 text-primary">NGN {{ number_format($summary['total_cost'], 2) }}</h4>
             <p class="text-[11px] text-n100 mt-1">
-                Avg/Session: NGN {{ number_format($summary['avg_cost_per_session'], 2) }}
+                AT-Verified: {{ number_format($summary['reconciled_sessions']) }} ({{ '₦'.number_format($summary['reconciled_cost'], 2) }}) &bull; Avg: ₦{{ number_format($summary['avg_cost_per_session'], 2) }}
             </p>
         </div>
 
@@ -59,6 +59,31 @@
             </p>
         </div>
     </div>
+
+    @if (($summary['period_maintenance'] ?? 0) > 0 || ($summary['period_sms_spend'] ?? 0) > 0 || ($summary['period_airtime_spend'] ?? 0) > 0 || ($summary['outside_period_ussd_sessions'] ?? 0) > 0)
+        <div class="rounded-2xl border border-n30 bg-n0 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex flex-wrap items-center gap-x-5 gap-y-1">
+                <span><strong>USSD (Period):</strong> ₦{{ number_format($summary['total_cost'], 2) }}</span>
+                @if (($summary['period_maintenance'] ?? 0) > 0)
+                    <span><strong>Maintenance Fee:</strong> ₦{{ number_format($summary['period_maintenance'], 2) }}</span>
+                @endif
+                @if (($summary['period_sms_spend'] ?? 0) + ($summary['period_airtime_spend'] ?? 0) > 0)
+                    <span><strong>SMS / Airtime:</strong> ₦{{ number_format($summary['period_sms_spend'] + $summary['period_airtime_spend'], 2) }}</span>
+                @endif
+                <span><strong>Total Period Deductions:</strong> <strong class="text-primary">₦{{ number_format($summary['total_period_deductions'], 2) }}</strong></span>
+                @if (!($period['is_all'] ?? false) && ($summary['outside_period_ussd_sessions'] ?? 0) > 0)
+                    <span class="text-[#F59E0B] font-medium">
+                        + {{ number_format($summary['outside_period_ussd_sessions']) }} outside-period session(s) (₦{{ number_format($summary['outside_period_ussd_cost'], 2) }}) also reflected in Wallet Balance
+                    </span>
+                @endif
+            </div>
+            @if (!($period['is_all'] ?? false) && ($summary['outside_period_ussd_sessions'] ?? 0) > 0 && !empty($fullStatementUrl))
+                <a href="{{ $fullStatementUrl }}" class="btn-outline py-1 px-3 text-[11px] whitespace-nowrap">
+                    <i class="las la-history"></i> View All Dates (₦{{ number_format($summary['all_time_ussd_cost'], 2) }})
+                </a>
+            @endif
+        </div>
+    @endif
 
     <div class="grid grid-cols-12 gap-6">
         <!-- Top 5 Most Active Phone Numbers -->
@@ -168,7 +193,7 @@
                 <tbody>
                     @forelse ($summary['sample_sessions'] as $s)
                         <tr class="even:bg-secondary/5">
-                            <td class="px-3 py-2 text-n100">{{ optional($s->created_at)->format('F j, Y g:i A') ?? '—' }}</td>
+                            <td class="px-3 py-2 text-n100">{{ optional($s->effectiveTimestamp())->format('F j, Y g:i A') ?? '—' }}</td>
                             <td class="px-3 py-2 font-mono">{{ \Illuminate\Support\Str::limit($s->session_id, 28) }}</td>
                             <td class="px-3 py-2 font-mono">{{ $s->service_code }}</td>
                             <td class="px-3 py-2">{{ $s->phone_number }}</td>

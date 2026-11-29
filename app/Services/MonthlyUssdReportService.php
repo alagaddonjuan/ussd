@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\AirtimeLog;
 use App\Models\Client;
 use App\Models\SmsLog;
 use App\Models\Transaction;
@@ -53,12 +54,25 @@ class MonthlyUssdReportService
                     'start' => $start,
                     'end' => $end,
                     'is_custom' => true,
+                    'is_all' => false,
                 ];
             } catch (\Throwable) {
             }
         }
 
-        $cleanMonth = trim((string) $month);
+        $cleanMonth = strtolower(trim((string) $month));
+        if ($cleanMonth === 'all') {
+            return [
+                'month' => 'all',
+                'label' => 'All Recorded Dates',
+                'short_label' => 'All_Dates',
+                'start' => Carbon::create(2020, 1, 1, 0, 0, 0),
+                'end' => now()->endOfDay(),
+                'is_custom' => false,
+                'is_all' => true,
+            ];
+        }
+
         if (preg_match('/^\d{4}-\d{2}$/', $cleanMonth) === 1) {
             try {
                 $start = Carbon::createFromFormat('Y-m-d H:i:s', "{$cleanMonth}-01 00:00:00");
@@ -71,6 +85,7 @@ class MonthlyUssdReportService
                     'start' => $start,
                     'end' => $end,
                     'is_custom' => false,
+                    'is_all' => false,
                 ];
             } catch (\Throwable) {
             }
@@ -86,6 +101,7 @@ class MonthlyUssdReportService
             'start' => $start,
             'end' => $end,
             'is_custom' => false,
+            'is_all' => false,
         ];
     }
 
@@ -103,21 +119,29 @@ class MonthlyUssdReportService
             $months[$key] = $m->format('F Y');
         }
 
-        $dates = UssdLog::query()
+        $tsExpr = UssdLog::effectiveTimestampSql();
+        $yearMonths = DB::table('ussd_logs')
             ->when($clientId !== null, fn ($q) => $q->where('client_id', $clientId))
-            ->whereNotNull('created_at')
-            ->orderByDesc('created_at')
-            ->limit(5000)
-            ->pluck('created_at');
+            ->whereRaw("{$tsExpr} IS NOT NULL")
+            ->selectRaw("DISTINCT SUBSTR({$tsExpr}, 1, 7) as ym")
+            ->pluck('ym');
 
-        foreach ($dates as $dt) {
-            $c = Carbon::parse($dt);
-            $months[$c->format('Y-m')] = $c->format('F Y');
+        foreach ($yearMonths as $ym) {
+            $ymStr = trim((string) $ym);
+            if (preg_match('/^\d{4}-\d{2}$/', $ymStr) === 1 && ! isset($months[$ymStr])) {
+                try {
+                    $c = Carbon::createFromFormat('Y-m-d', "{$ymStr}-01");
+                    $months[$ymStr] = $c->format('F Y');
+                } catch (\Throwable) {
+                }
+            }
         }
 
         krsort($months);
 
-        $out = [];
+        $out = [
+            ['value' => 'all', 'label' => 'All Recorded Dates (Full Statement)'],
+        ];
         foreach ($months as $val => $lbl) {
             $out[] = ['value' => $val, 'label' => $lbl];
         }
@@ -135,11 +159,16 @@ class MonthlyUssdReportService
         Carbon $start,
         Carbon $end,
         bool $includeAdminMetrics = false,
-        bool $includeSampleSessions = true
+        bool $includeSampleSessions = true,
+        bool $allDates = false
     ): array {
         $totalSessions = 0;
         $totalBilled = 0.0;
         $totalUpstream = 0.0;
+        $reconciledSessions = 0;
+        $reconciledCost = 0.0;
+        $directSessions = 0;
+        $directCost = 0.0;
         $successCount = 0;
         $incompleteCount = 0;
         $failedCount = 0;
@@ -154,7 +183,8 @@ class MonthlyUssdReportService
 
         $startStr = $start->format('Y-m-d H:i:s');
         $endStr = $end->format('Y-m-d H:i:s');
-        $fallbackDay = $start->format('Y-m-d');
+        $fallbackDay = $allDates ? 'Undated' : $start->format('Y-m-d');
+        $tsExpr = UssdLog::effectiveTimestampSql();
 
         $rows = DB::table('ussd_logs')
             ->select([
@@ -168,18 +198,28 @@ class MonthlyUssdReportService
                 'network_name',
                 'status',
                 'created_at',
+                'logged_at',
+                'reconciled_at',
             ])
             ->where('client_id', $client->id)
-            ->whereBetween('created_at', [$startStr, $endStr])
+            ->when(! $allDates, fn ($q) => $q->whereRaw("{$tsExpr} BETWEEN ? AND ?", [$startStr, $endStr]))
             ->lazyById(2000, 'id');
 
         foreach ($rows as $row) {
             $totalSessions++;
-            $billed = round((float) ($row->client_price ?? $row->cost ?? 0), 2);
+            $billed = round(UssdLog::resolveBilledAmount($row->client_price, $row->cost), 2);
             $upstream = round((float) ($row->upstream_cost ?? 0), 4);
             $totalBilled += $billed;
             $totalUpstream += $upstream;
             $totalHops += max(1, (int) ($row->hops ?? 1));
+
+            if ($row->reconciled_at !== null || $upstream > 0) {
+                $reconciledSessions++;
+                $reconciledCost += $billed;
+            } else {
+                $directSessions++;
+                $directCost += $billed;
+            }
 
             if ($row->duration_ms !== null) {
                 $durationSum += (int) $row->duration_ms;
@@ -212,7 +252,7 @@ class MonthlyUssdReportService
             $carrierStats[$carrier]['sessions']++;
             $carrierStats[$carrier]['spend'] = round($carrierStats[$carrier]['spend'] + $billed, 2);
 
-            $rawDate = (string) ($row->created_at ?? '');
+            $rawDate = $this->resolveEffectiveRawTimestamp($row);
             if (preg_match('/^\d{4}-\d{2}-\d{2}/', $rawDate, $dateMatch) === 1) {
                 $dayKey = $dateMatch[0];
             } elseif ($rawDate !== '') {
@@ -259,6 +299,8 @@ class MonthlyUssdReportService
         }, array_values($dailyStats));
 
         $totalBilled = round($totalBilled, 2);
+        $reconciledCost = round($reconciledCost, 2);
+        $directCost = round($directCost, 2);
         $avgCost = $totalSessions > 0 ? round($totalBilled / $totalSessions, 2) : 0.0;
         $successRate = $totalSessions > 0 ? round(($successCount / $totalSessions) * 100, 1) : 0.0;
         $avgDurationSec = $durationCount > 0 ? round(($durationSum / $durationCount) / 1000, 1) : 0.0;
@@ -268,30 +310,52 @@ class MonthlyUssdReportService
             ->where('client_id', $client->id)
             ->where('type', 'credit')
             ->whereIn(DB::raw('LOWER(status)'), ['success'])
-            ->whereBetween('created_at', [$start->format('Y-m-d H:i:s'), $end->format('Y-m-d H:i:s')])
+            ->when(! $allDates, fn ($q) => $q->whereBetween('created_at', [$startStr, $endStr]))
             ->sum('amount'), 2);
 
         $periodMaintenance = round((float) Transaction::query()
             ->where('client_id', $client->id)
             ->where('type', 'debit')
-            ->where('gateway', 'maintenance')
+            ->whereIn('gateway', ['maintenance', 'maintenance_fee'])
             ->whereIn(DB::raw('LOWER(status)'), ['success'])
-            ->whereBetween('created_at', [$start->format('Y-m-d H:i:s'), $end->format('Y-m-d H:i:s')])
+            ->when(! $allDates, fn ($q) => $q->whereBetween('created_at', [$startStr, $endStr]))
             ->sum('amount'), 2);
 
         $periodSmsSpend = round((float) SmsLog::query()
             ->where('client_id', $client->id)
-            ->whereBetween('created_at', [$start->format('Y-m-d H:i:s'), $end->format('Y-m-d H:i:s')])
+            ->when(! $allDates, fn ($q) => $q->whereBetween('created_at', [$startStr, $endStr]))
             ->sum('cost'), 2);
+
+        $periodAirtimeSpend = round((float) AirtimeLog::query()
+            ->where('client_id', $client->id)
+            ->when(! $allDates, fn ($q) => $q->whereBetween('created_at', [$startStr, $endStr]))
+            ->sum('amount'), 2);
+
+        $outsideSessions = 0;
+        $outsideCost = 0.0;
+        if (! $allDates) {
+            $billedSql = UssdLog::effectiveBilledSql();
+            $outsideAgg = DB::table('ussd_logs')
+                ->where('client_id', $client->id)
+                ->whereRaw("({$tsExpr} IS NULL OR {$tsExpr} < ? OR {$tsExpr} > ?)", [$startStr, $endStr])
+                ->selectRaw('COUNT(*) as cnt')
+                ->selectRaw("COALESCE(SUM({$billedSql}), 0) as total_cost")
+                ->first();
+            $outsideSessions = (int) ($outsideAgg->cnt ?? 0);
+            $outsideCost = round((float) ($outsideAgg->total_cost ?? 0), 2);
+        }
 
         $sampleSessions = $includeSampleSessions
             ? UssdLog::query()
                 ->where('client_id', $client->id)
-                ->whereBetween('created_at', [$start->format('Y-m-d H:i:s'), $end->format('Y-m-d H:i:s')])
+                ->when(! $allDates, fn ($q) => $q->whereRaw("{$tsExpr} BETWEEN ? AND ?", [$startStr, $endStr]))
+                ->orderByRaw("{$tsExpr} DESC")
                 ->orderByDesc('id')
                 ->limit(25)
                 ->get()
             : collect();
+
+        $totalPeriodDeductions = round($totalBilled + $periodMaintenance + $periodSmsSpend + $periodAirtimeSpend, 2);
 
         $summary = [
             'client_name' => $client->name,
@@ -299,6 +363,10 @@ class MonthlyUssdReportService
             'total_sessions' => $totalSessions,
             'unique_users' => count($uniqueUsers),
             'total_cost' => $totalBilled,
+            'reconciled_sessions' => $reconciledSessions,
+            'reconciled_cost' => $reconciledCost,
+            'direct_sessions' => $directSessions,
+            'direct_cost' => $directCost,
             'avg_cost_per_session' => $avgCost,
             'success_rate' => $successRate,
             'success_count' => $successCount,
@@ -310,6 +378,12 @@ class MonthlyUssdReportService
             'period_top_ups' => $periodTopUps,
             'period_maintenance' => $periodMaintenance,
             'period_sms_spend' => $periodSmsSpend,
+            'period_airtime_spend' => $periodAirtimeSpend,
+            'total_period_deductions' => $totalPeriodDeductions,
+            'outside_period_ussd_sessions' => $outsideSessions,
+            'outside_period_ussd_cost' => $outsideCost,
+            'all_time_ussd_sessions' => $totalSessions + $outsideSessions,
+            'all_time_ussd_cost' => round($totalBilled + $outsideCost, 2),
             'top_numbers' => $topNumbers,
             'carrier_breakdown' => array_values($carrierStats),
             'daily_breakdown' => $dailyRows,
@@ -327,14 +401,14 @@ class MonthlyUssdReportService
     /**
      * Build and save a two-sheet Excel (.xlsx) workbook modeled on August_UssdSessions_Report.xlsx.
      */
-    public function writeXlsxReport(Client $client, Carbon $start, Carbon $end, string $periodLabel, string $outputPath): string
+    public function writeXlsxReport(Client $client, Carbon $start, Carbon $end, string $periodLabel, string $outputPath, bool $allDates = false): string
     {
         if (function_exists('set_time_limit')) {
             @set_time_limit(180);
         }
         DB::disableQueryLog();
 
-        $summary = $this->buildSummary($client, $start, $end, false, false);
+        $summary = $this->buildSummary($client, $start, $end, false, false, $allDates);
         $title = "{$periodLabel} USSD Traffic & Cost Dashboard";
 
         $summaryRows = [
@@ -368,27 +442,65 @@ class MonthlyUssdReportService
             ],
             [
                 ['value' => '', 'style' => 0],
-                ['value' => 'Average Cost per Session', 'style' => 5],
+                ['value' => 'AT-Verified / Reconciled Charges', 'style' => 5],
+                ['value' => $summary['reconciled_sessions'].' session(s) — NGN '.number_format($summary['reconciled_cost'], 2), 'style' => 4],
+            ],
+            [
+                ['value' => '', 'style' => 0],
+                ['value' => 'Average Cost per Session', 'style' => 4],
                 ['value' => 'NGN '.number_format($summary['avg_cost_per_session'], 2), 'style' => 4],
             ],
             [
                 ['value' => '', 'style' => 0],
-                ['value' => 'Success Rate', 'style' => 4],
+                ['value' => 'Success Rate', 'style' => 5],
                 ['value' => number_format($summary['success_rate'], 1).'%', 'style' => 4],
             ],
             [
                 ['value' => '', 'style' => 0],
-                ['value' => 'Completed / Incomplete / Failed', 'style' => 5],
+                ['value' => 'Completed / Incomplete / Failed', 'style' => 4],
                 ['value' => "{$summary['success_count']} / {$summary['incomplete_count']} / {$summary['failed_count']}", 'style' => 4],
             ],
+        ];
+
+        if ($summary['period_maintenance'] > 0) {
+            $summaryRows[] = [
+                ['value' => '', 'style' => 0],
+                ['value' => 'Monthly Maintenance Fee (Period)', 'style' => 5],
+                ['value' => 'NGN '.number_format($summary['period_maintenance'], 2), 'style' => 4],
+            ];
+        }
+
+        if (($summary['period_sms_spend'] + $summary['period_airtime_spend']) > 0) {
+            $summaryRows[] = [
+                ['value' => '', 'style' => 0],
+                ['value' => 'SMS & Airtime Spend (Period)', 'style' => 4],
+                ['value' => 'NGN '.number_format($summary['period_sms_spend'] + $summary['period_airtime_spend'], 2), 'style' => 4],
+            ];
+        }
+
+        $summaryRows[] = [
+            ['value' => '', 'style' => 0],
+            ['value' => 'Total Period Deductions', 'style' => 5],
+            ['value' => 'NGN '.number_format($summary['total_period_deductions'], 2), 'style' => 3],
+        ];
+
+        if (! $allDates && $summary['outside_period_ussd_sessions'] > 0) {
+            $summaryRows[] = [
+                ['value' => '', 'style' => 0],
+                ['value' => 'Outside-Period USSD Charges (In Balance)', 'style' => 4],
+                ['value' => $summary['outside_period_ussd_sessions'].' session(s) — NGN '.number_format($summary['outside_period_ussd_cost'], 2), 'style' => 4],
+            ];
+        }
+
+        $summaryRows = array_merge($summaryRows, [
             [
                 ['value' => '', 'style' => 0],
-                ['value' => 'Remaining Wallet Balance', 'style' => 4],
+                ['value' => 'Remaining Wallet Balance', 'style' => 5],
                 ['value' => 'NGN '.number_format($summary['remaining_balance'], 2), 'style' => 3],
             ],
             [
                 ['value' => '', 'style' => 0],
-                ['value' => 'Top-Ups Credited in Period', 'style' => 5],
+                ['value' => 'Top-Ups Credited in Period', 'style' => 4],
                 ['value' => 'NGN '.number_format($summary['period_top_ups'], 2), 'style' => 4],
             ],
             [],
@@ -402,7 +514,7 @@ class MonthlyUssdReportService
                 ['value' => 'Session Count', 'style' => 2],
                 ['value' => 'Total Cost (NGN)', 'style' => 2],
             ],
-        ];
+        ]);
 
         foreach ($summary['top_numbers'] as $idx => $item) {
             $st = ($idx % 2 === 1) ? 5 : 4;
@@ -475,7 +587,8 @@ class MonthlyUssdReportService
             'Input',
         ];
 
-        $sessionRows = (function () use ($client, $start, $end): \Generator {
+        $tsExpr = UssdLog::effectiveTimestampSql();
+        $sessionRows = (function () use ($client, $start, $end, $allDates, $tsExpr): \Generator {
             $rows = DB::table('ussd_logs')
                 ->select([
                     'id',
@@ -491,21 +604,27 @@ class MonthlyUssdReportService
                     'session_data',
                     'final_user_string',
                     'created_at',
+                    'logged_at',
+                    'reconciled_at',
                 ])
                 ->where('client_id', $client->id)
-                ->whereBetween('created_at', [$start->format('Y-m-d H:i:s'), $end->format('Y-m-d H:i:s')])
-                ->lazyByIdDesc(2000, 'id');
+                ->when(! $allDates, fn ($q) => $q->whereRaw("{$tsExpr} BETWEEN ? AND ?", [$start->format('Y-m-d H:i:s'), $end->format('Y-m-d H:i:s')]))
+                ->orderByRaw("{$tsExpr} DESC")
+                ->orderByDesc('id')
+                ->lazy(2000);
 
             foreach ($rows as $row) {
-                $billed = round((float) ($row->client_price ?? $row->cost ?? 0), 4);
+                $billed = UssdLog::resolveBilledAmount($row->client_price, $row->cost);
                 $durSec = $row->duration_ms !== null ? round(((int) $row->duration_ms) / 1000).'s' : '';
                 $inputText = trim((string) ($row->final_user_string ?? ''));
                 if ($inputText === '' && ! in_array((string) $row->session_data, ['Main Menu', 'Session Event', 'Verified via AT CSV', 'Verified via AT CSV (Estimated)'], true)) {
                     $inputText = trim((string) ($row->session_data ?? ''));
                 }
 
+                $rawTs = $this->resolveEffectiveRawTimestamp($row);
+
                 yield [
-                    ['value' => $this->formatDisplayDateTime($row->created_at ? (string) $row->created_at : null)],
+                    ['value' => $this->formatDisplayDateTime($rawTs !== '' ? $rawTs : null)],
                     ['value' => (string) ($row->session_id ?? '')],
                     ['value' => (string) ($row->service_code ?: $client->ussd_code ?: '')],
                     ['value' => $this->formatReportPhone((string) ($row->phone_number ?? ''))],
@@ -522,27 +641,55 @@ class MonthlyUssdReportService
         return $this->xlsxWriter->writeWorkbook(
             $outputPath,
             $summaryRows,
-            [4, 34, 24, 24, 22],
+            [4, 38, 30, 24, 22],
             $sessionHeaders,
             $sessionRows,
             [24, 40, 15, 18, 8, 16, 12, 16, 14, 26]
         );
     }
 
-    public function streamXlsxDownload(Client $client, Carbon $start, Carbon $end, string $periodLabel, string $shortLabel): BinaryFileResponse
+    public function streamXlsxDownload(Client $client, Carbon $start, Carbon $end, string $periodLabel, string $shortLabel, bool $allDates = false): BinaryFileResponse
     {
         $slug = Str::slug($client->name) ?: "client_{$client->id}";
         $filename = "{$slug}_{$shortLabel}_UssdSessions_Report.xlsx";
         $tmpDir = $this->temporaryReportDir();
         $tmpPath = $tmpDir.DIRECTORY_SEPARATOR.'q4_monthly_'.bin2hex(random_bytes(8)).'.xlsx';
 
-        $this->writeXlsxReport($client, $start, $end, $periodLabel, $tmpPath);
+        $this->writeXlsxReport($client, $start, $end, $periodLabel, $tmpPath, $allDates);
 
         return response()
             ->download($tmpPath, $filename, [
                 'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             ])
             ->deleteFileAfterSend(true);
+    }
+
+    protected function resolveEffectiveRawTimestamp(object $row): string
+    {
+        $created = trim((string) ($row->created_at ?? ''));
+        $logged = trim((string) ($row->logged_at ?? ''));
+        $reconciled = trim((string) ($row->reconciled_at ?? ''));
+
+        if ($created === '') {
+            return $logged !== '' ? $logged : $reconciled;
+        }
+
+        if ($logged !== '') {
+            if (preg_match('/^\d{4}-\d{2}-\d{2}/', $created) === 1 && preg_match('/^\d{4}-\d{2}-\d{2}/', $logged) === 1) {
+                if (strcmp($logged, $created) < 0) {
+                    return $logged;
+                }
+            } else {
+                try {
+                    if (Carbon::parse($logged)->lt(Carbon::parse($created))) {
+                        return $logged;
+                    }
+                } catch (\Throwable) {
+                }
+            }
+        }
+
+        return $created;
     }
 
     protected function temporaryReportDir(): string
@@ -633,10 +780,11 @@ class MonthlyUssdReportService
             ->get();
 
         $files = [];
+        $tsExpr = UssdLog::effectiveTimestampSql();
         foreach ($clients as $client) {
             $hasTraffic = UssdLog::query()
                 ->where('client_id', $client->id)
-                ->whereBetween('created_at', [$period['start']->format('Y-m-d H:i:s'), $period['end']->format('Y-m-d H:i:s')])
+                ->whereRaw("{$tsExpr} BETWEEN ? AND ?", [$period['start']->format('Y-m-d H:i:s'), $period['end']->format('Y-m-d H:i:s')])
                 ->exists();
 
             if (! $hasTraffic && empty($client->ussd_code)) {
