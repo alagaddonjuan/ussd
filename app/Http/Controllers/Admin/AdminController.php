@@ -862,13 +862,31 @@ class AdminController extends Controller
             $request->query('date_to')
         );
 
-        return $reports->streamXlsxDownload(
-            $client,
-            $period['start'],
-            $period['end'],
-            $period['label'],
-            $period['short_label']
-        );
+        try {
+            return $reports->streamXlsxDownload(
+                $client,
+                $period['start'],
+                $period['end'],
+                $period['label'],
+                $period['short_label']
+            );
+        } catch (\Throwable $e) {
+            Log::error('Failed generating admin monthly XLSX report', [
+                'client_id' => $client->id,
+                'month' => $period['month'],
+                'error' => $e->getMessage(),
+                'exception' => get_class($e),
+            ]);
+
+            return redirect()->route('admin.reports.monthly', array_filter([
+                'client_id' => $client->id,
+                'month' => $period['is_custom'] ? null : $period['month'],
+                'date_from' => $period['is_custom'] ? $period['start']->format('Y-m-d') : null,
+                'date_to' => $period['is_custom'] ? $period['end']->format('Y-m-d') : null,
+            ]))->withErrors([
+                'report' => 'Unable to generate the Excel report right now: '.$e->getMessage(),
+            ]);
+        }
     }
 
     public function generateMonthlyReports(Request $request, MonthlyUssdReportService $reports): RedirectResponse

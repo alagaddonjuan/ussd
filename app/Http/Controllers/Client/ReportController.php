@@ -4,7 +4,9 @@ namespace App\Http\Controllers\Client;
 
 use App\Http\Controllers\Controller;
 use App\Services\MonthlyUssdReportService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
@@ -30,7 +32,7 @@ class ReportController extends Controller
         ]);
     }
 
-    public function downloadMonthly(Request $request, MonthlyUssdReportService $reports): BinaryFileResponse
+    public function downloadMonthly(Request $request, MonthlyUssdReportService $reports): BinaryFileResponse|RedirectResponse
     {
         $client = $request->user();
         $period = $reports->resolvePeriod(
@@ -39,12 +41,29 @@ class ReportController extends Controller
             $request->query('date_to')
         );
 
-        return $reports->streamXlsxDownload(
-            $client,
-            $period['start'],
-            $period['end'],
-            $period['label'],
-            $period['short_label']
-        );
+        try {
+            return $reports->streamXlsxDownload(
+                $client,
+                $period['start'],
+                $period['end'],
+                $period['label'],
+                $period['short_label']
+            );
+        } catch (\Throwable $e) {
+            Log::error('Failed generating client monthly XLSX report', [
+                'client_id' => $client?->id,
+                'month' => $period['month'],
+                'error' => $e->getMessage(),
+                'exception' => get_class($e),
+            ]);
+
+            return redirect()->route('reports.monthly', array_filter([
+                'month' => $period['is_custom'] ? null : $period['month'],
+                'date_from' => $period['is_custom'] ? $period['start']->format('Y-m-d') : null,
+                'date_to' => $period['is_custom'] ? $period['end']->format('Y-m-d') : null,
+            ]))->withErrors([
+                'report' => 'Unable to generate the Excel report right now: '.$e->getMessage(),
+            ]);
+        }
     }
 }

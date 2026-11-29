@@ -1113,4 +1113,114 @@ class AdminPortalTest extends TestCase
         $this->artisan("q4:generate-monthly-reports --month={$currentMonth}")
             ->assertExitCode(0);
     }
+
+    public function test_xlsx_writer_uses_app_storage_and_pure_php_zip_fallback(): void
+    {
+        $admin = Client::create([
+            'name' => 'Admin Portal',
+            'email' => 'admin-xlsx@example.test',
+            'password' => bcrypt('secret123'),
+            'api_key' => 'adm_xlsx_123',
+            'is_admin' => true,
+            'status' => 'active',
+        ]);
+
+        $client = Client::create([
+            'name' => 'Lottery Custom Dates',
+            'email' => 'lottery-xlsx@example.test',
+            'password' => bcrypt('secret123'),
+            'api_key' => 'cli_xlsx_123',
+            'ussd_code' => '*347*999#',
+            'token_balance' => 1500,
+            'is_admin' => false,
+            'status' => 'active',
+        ]);
+
+        \App\Models\UssdLog::create([
+            'client_id' => $client->id,
+            'session_id' => 'ATUid_xlsx_ctrl_1',
+            'service_code' => '*347*999#',
+            'phone_number' => '+2348091112233',
+            'network_name' => 'MTN Nigeria',
+            'hops' => 2,
+            'duration_ms' => 4200,
+            'session_data' => '1*2',
+            'final_user_string' => "1*\x00Bad&<Input>\xFF",
+            'client_price' => 30.00,
+            'cost' => 30.00,
+            'status' => 'Success',
+            'created_at' => now(),
+        ]);
+
+        // Download temp path must live inside storage_path('app/monthly_reports_tmp'), never /tmp, and handle single-sided date_from.
+        $res = $this->actingAs($admin)->get('/admin/reports-monthly/download?client_id='.$client->id.'&date_from='.now()->format('Y-m-01').'&date_to=')
+            ->assertOk();
+
+        $downloadPath = $res->baseResponse->getFile()->getPathname();
+        $expectedRoot = realpath(storage_path('app/monthly_reports_tmp')) ?: storage_path('app/monthly_reports_tmp');
+        $actualDir = realpath(dirname($downloadPath)) ?: dirname($downloadPath);
+        $this->assertSame($expectedRoot, $actualDir);
+        @unlink($downloadPath);
+
+        // Verify pure-PHP ZIP fallback writes a valid OOXML package readable by ZipArchive and valid UTF-8 XML.
+        $writer = app(\App\Services\XlsxReportWriter::class);
+        $fallbackPath = storage_path('app/monthly_reports_tmp/test_pure_php_fallback.xlsx');
+        @unlink($fallbackPath);
+
+        $rows = [];
+        for ($i = 1; $i <= 400; $i++) {
+            $rows[] = [
+                ['value' => 'November 28, 2026 1:00 AM'],
+                ['value' => "ATUid_row_{$i}"],
+                ['value' => '*347*999#'],
+                ['value' => '2348091112233'],
+                ['value' => 2, 'type' => 'n'],
+                ['value' => 'MTN Nigeria'],
+                ['value' => '4s'],
+                ['value' => 'NGN 30.0000'],
+                ['value' => 'Success'],
+                ['value' => $i === 1 ? "1*\x00Ctrl&<Tag>\xFF" : ' 1*2 '],
+            ];
+        }
+
+        $writer->writeWorkbook(
+            $fallbackPath,
+            [
+                [['value' => 'Title & Summary', 'style' => 1]],
+                [['value' => 'Total Sessions', 'style' => 4], ['value' => 400, 'type' => 'n', 'style' => 6]],
+            ],
+            [30, 20],
+            ['Date', 'SessionId', 'Service Code', 'Phone Number', 'Hops', 'Hops Metadata', 'Duration', 'Cost', 'Status', 'Input'],
+            $rows,
+            [24, 30, 14, 16, 8, 16, 10, 16, 12, 20],
+            forcePurePhpZip: true
+        );
+
+        $this->assertFileExists($fallbackPath);
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($fallbackPath) === true);
+
+        foreach ([
+            '[Content_Types].xml',
+            '_rels/.rels',
+            'xl/workbook.xml',
+            'xl/_rels/workbook.xml.rels',
+            'xl/styles.xml',
+            'xl/worksheets/sheet1.xml',
+            'xl/worksheets/sheet2.xml',
+        ] as $entry) {
+            $xml = $zip->getFromName($entry);
+            $this->assertIsString($xml, "Missing ZIP entry: {$entry}");
+            $parsed = @simplexml_load_string($xml);
+            $this->assertNotFalse($parsed, "Invalid XML in pure-PHP XLSX entry: {$entry}");
+        }
+
+        $sheet2 = (string) $zip->getFromName('xl/worksheets/sheet2.xml');
+        $zip->close();
+        @unlink($fallbackPath);
+
+        $this->assertStringContainsString('ATUid_row_400', $sheet2);
+        $this->assertStringContainsString('Ctrl&amp;&lt;Tag&gt;', $sheet2);
+        $this->assertStringContainsString('xml:space="preserve"', $sheet2);
+    }
 }
