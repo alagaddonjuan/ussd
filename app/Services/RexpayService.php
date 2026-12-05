@@ -79,7 +79,7 @@ class RexpayService
             'redirectUrl' => $callbackUrl,
             'redirect_url' => $callbackUrl,
             'metadata' => array_filter([
-                'client_id' => $clientId,
+                'client_id' => (string) $clientId,
                 'email' => $email,
                 'customerName' => $customerName,
                 'reference' => $reference,

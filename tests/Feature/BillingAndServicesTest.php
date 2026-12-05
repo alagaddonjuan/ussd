@@ -299,6 +299,8 @@ class BillingAndServicesTest extends TestCase
         Http::fake(function ($request) use (&$verifyApproved) {
             if (str_contains($request->url(), '/api/pgs/payment/v2/createPayment')) {
                 $this->assertTrue($request->hasHeader('Authorization'));
+                $this->assertTrue(ctype_alnum((string) $request['reference']), 'RexPay reference must be strictly alphanumeric.');
+                $this->assertTrue(ctype_alnum((string) $request['customerReference']), 'RexPay customerReference must be strictly alphanumeric.');
                 $this->assertEquals(5000, $request['amount']);
                 $this->assertSame('NGN', $request['currency']);
                 $this->assertSame('rexpay@q4test.ng', $request['email']);

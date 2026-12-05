@@ -177,7 +177,8 @@ class BillingController extends Controller
 
         $client = $request->user()->workspaceOwner();
         $amount = round((float) $data['amount'], 2);
-        $reference = 'RXP-'.now()->timestamp.'-'.$client->id.'-'.strtoupper(Str::random(5));
+        // Global Accelerex RexPay enforces strictly alphanumeric reference strings (no hyphens)
+        $reference = 'RXP'.now()->format('YmdHis').$client->id.strtoupper(Str::random(4));
 
         Transaction::create([
             'client_id' => $client->id,
@@ -195,7 +196,7 @@ class BillingController extends Controller
             (string) $client->email,
             $amount,
             $reference,
-            route('billing.rexpay.callback', ['reference' => $reference]),
+            route('billing.rexpay.callback'),
             $client->id,
             route('rexpay.webhook'),
             $client->business_name ?: $client->name
