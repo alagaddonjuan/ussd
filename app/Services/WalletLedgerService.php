@@ -51,7 +51,14 @@ class WalletLedgerService
                 $totalDebits += $amount;
             }
 
-            $ts = $tx->created_at ? Carbon::parse($tx->created_at) : now();
+            $ts = now();
+            if ($tx->created_at) {
+                try {
+                    $ts = $tx->created_at instanceof Carbon ? $tx->created_at : Carbon::parse($tx->created_at);
+                } catch (\Throwable) {
+                    $ts = now();
+                }
+            }
             $gw = strtolower((string) ($tx->gateway ?? ''));
             $category = $isCredit
                 ? 'Wallet Top-Up'
@@ -69,68 +76,100 @@ class WalletLedgerService
             ];
         }
 
-        // 2) Consolidated daily USSD usage debits (keeps thousands of sessions readable in a single ledger)
-        $tsExpr = UssdLog::effectiveTimestampSql();
-        $billedSql = UssdLog::effectiveBilledSql();
+        // 2) Consolidated daily USSD usage debits (aggregated in PHP for MySQL/MariaDB strict compatibility)
+        $fromBound = $from?->copy()->startOfDay();
+        $toBound = $to?->copy()->endOfDay();
+        $ussdDays = [];
 
-        $ussdDaily = DB::table('ussd_logs')
+        DB::table('ussd_logs')
             ->where('client_id', $client->id)
-            ->when($fromStr && $toStr, fn ($q) => $q->whereRaw("{$tsExpr} BETWEEN ? AND ?", [$fromStr, $toStr]))
-            ->selectRaw("COALESCE(SUBSTR({$tsExpr}, 1, 10), 'Undated') as day_key")
-            ->selectRaw('COUNT(*) as session_count')
-            ->selectRaw("COALESCE(SUM({$billedSql}), 0) as total_billed")
-            ->groupByRaw("COALESCE(SUBSTR({$tsExpr}, 1, 10), 'Undated')")
-            ->orderByDesc('day_key')
-            ->get();
+            ->select(['id', 'cost', 'client_price', 'created_at', 'logged_at', 'reconciled_at'])
+            ->orderBy('id')
+            ->lazyById(2000, 'id')
+            ->each(function (object $row) use (&$ussdDays, $fromBound, $toBound): void {
+                $effTs = UssdLog::resolveEffectiveTimestamp(
+                    $row->created_at ?? null,
+                    $row->logged_at ?? null,
+                    $row->reconciled_at ?? null
+                );
 
-        foreach ($ussdDaily as $day) {
-            $spend = round((float) ($day->total_billed ?? 0), 2);
-            $cnt = (int) ($day->session_count ?? 0);
+                if ($fromBound && $toBound) {
+                    if ($effTs === null || $effTs->lt($fromBound) || $effTs->gt($toBound)) {
+                        return;
+                    }
+                }
+
+                $dayKey = $effTs ? $effTs->format('Y-m-d') : 'Undated';
+                $spend = UssdLog::resolveBilledAmount($row->client_price ?? null, $row->cost ?? null);
+
+                if (! isset($ussdDays[$dayKey])) {
+                    $ussdDays[$dayKey] = ['count' => 0, 'spend' => 0.0];
+                }
+                $ussdDays[$dayKey]['count']++;
+                $ussdDays[$dayKey]['spend'] += $spend;
+            });
+
+        krsort($ussdDays);
+        foreach ($ussdDays as $dayKey => $day) {
+            $spend = round((float) $day['spend'], 2);
+            $cnt = (int) $day['count'];
             if ($cnt === 0 && $spend <= 0) {
                 continue;
             }
             $totalDebits += $spend;
-            $dayKey = (string) $day->day_key;
-            $sortDay = preg_match('/^\d{4}-\d{2}-\d{2}$/', $dayKey) === 1 ? $dayKey : now()->format('Y-m-d');
+            $dayKeyStr = (string) $dayKey;
+            $sortDay = preg_match('/^\d{4}-\d{2}-\d{2}$/', $dayKeyStr) === 1 ? $dayKeyStr : now()->format('Y-m-d');
 
             $entries[] = [
                 'sort_ts' => "{$sortDay} 23:59:59",
-                'date_label' => $dayKey,
+                'date_label' => $dayKeyStr,
                 'category' => 'USSD Traffic',
                 'direction' => 'debit',
-                'reference' => "USSD-{$dayKey}",
+                'reference' => "USSD-{$dayKeyStr}",
                 'description' => number_format($cnt).' USSD session(s)',
                 'amount' => $spend,
                 'count' => $cnt,
             ];
         }
 
-        // 3) Daily SMS spend
-        $smsDaily = DB::table('sms_logs')
+        // 3) Daily SMS spend (aggregated in PHP for MySQL/MariaDB strict compatibility)
+        $smsDays = [];
+        DB::table('sms_logs')
             ->where('client_id', $client->id)
             ->when($fromStr && $toStr, fn ($q) => $q->whereBetween('created_at', [$fromStr, $toStr]))
-            ->selectRaw("COALESCE(SUBSTR(created_at, 1, 10), 'Undated') as day_key")
-            ->selectRaw('COUNT(*) as msg_count')
-            ->selectRaw('COALESCE(SUM(COALESCE(cost, 0)), 0) as total_cost')
-            ->groupByRaw("COALESCE(SUBSTR(created_at, 1, 10), 'Undated')")
-            ->get();
+            ->select(['id', 'cost', 'created_at'])
+            ->orderBy('id')
+            ->lazyById(2000, 'id')
+            ->each(function (object $row) use (&$smsDays): void {
+                $cost = round((float) ($row->cost ?? 0), 2);
+                $rawDate = trim((string) ($row->created_at ?? ''));
+                $dayKey = preg_match('/^\d{4}-\d{2}-\d{2}/', $rawDate) === 1
+                    ? substr($rawDate, 0, 10)
+                    : 'Undated';
 
-        foreach ($smsDaily as $day) {
-            $spend = round((float) ($day->total_cost ?? 0), 2);
-            $cnt = (int) ($day->msg_count ?? 0);
+                if (! isset($smsDays[$dayKey])) {
+                    $smsDays[$dayKey] = ['count' => 0, 'spend' => 0.0];
+                }
+                $smsDays[$dayKey]['count']++;
+                $smsDays[$dayKey]['spend'] += $cost;
+            });
+
+        foreach ($smsDays as $dayKey => $day) {
+            $spend = round((float) $day['spend'], 2);
+            $cnt = (int) $day['count'];
             if ($spend <= 0) {
                 continue;
             }
             $totalDebits += $spend;
-            $dayKey = (string) $day->day_key;
-            $sortDay = preg_match('/^\d{4}-\d{2}-\d{2}$/', $dayKey) === 1 ? $dayKey : now()->format('Y-m-d');
+            $dayKeyStr = (string) $dayKey;
+            $sortDay = preg_match('/^\d{4}-\d{2}-\d{2}$/', $dayKeyStr) === 1 ? $dayKeyStr : now()->format('Y-m-d');
 
             $entries[] = [
                 'sort_ts' => "{$sortDay} 23:59:00",
-                'date_label' => $dayKey,
+                'date_label' => $dayKeyStr,
                 'category' => 'SMS Dispatch',
                 'direction' => 'debit',
-                'reference' => "SMS-{$dayKey}",
+                'reference' => "SMS-{$dayKeyStr}",
                 'description' => number_format($cnt).' SMS message(s)',
                 'amount' => $spend,
                 'count' => $cnt,
