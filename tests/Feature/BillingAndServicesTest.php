@@ -337,7 +337,9 @@ class BillingAndServicesTest extends TestCase
             ->assertOk()
             ->assertJson(['ok' => true]);
 
-        $this->assertStringStartsWith('RXPUSSD', (string) $jsonInitRes->json('reference'));
+        $genRef = (string) $jsonInitRes->json('reference');
+        $this->assertStringStartsWith('RXPU', $genRef);
+        $this->assertSame(16, strlen($genRef));
 
         $initRes = $this->actingAs($client)
             ->post(route('billing.rexpay'), ['amount' => 5000]);

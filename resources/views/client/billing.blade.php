@@ -349,7 +349,7 @@ document.addEventListener('DOMContentLoaded', () => {
             modal?.classList.remove('hidden');
 
             stopPolling();
-            pollTimer = setInterval(async () => {
+            const runPoll = async () => {
                 try {
                     const sRes = await fetch(`${rexpayStatusBase}?reference=${encodeURIComponent(data.reference)}`, {
                         headers: { 'Accept': 'application/json' },
@@ -367,14 +367,15 @@ document.addEventListener('DOMContentLoaded', () => {
                             modalStatus.classList.add('text-[#10B981]', 'font-semibold');
                         }
                         window.location.href = sData.redirect || window.location.href;
-                    } else if (sData.status === 'partial') {
+                    } else if (sData.status === 'partial' || sData.status === 'failed') {
                         stopPolling();
                         window.location.href = `${rexpayCallbackBase}?reference=${encodeURIComponent(data.reference)}`;
                     }
                 } catch (_) {
                     // Transient network hiccup during polling; retry on next tick
                 }
-            }, 3000);
+            };
+            pollTimer = setInterval(runPoll, 6000);
         } catch (err) {
             try {
                 if (checkoutTab && !checkoutTab.closed) checkoutTab.close();

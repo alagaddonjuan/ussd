@@ -162,6 +162,7 @@ class RexpayService
 
         $lastPayload = null;
         $lastUrl = '';
+        $debugAttempts = [];
 
         foreach ($endpoints as $endpoint) {
             $fullUrl = $endpoint['base'].$endpoint['path'];
@@ -177,6 +178,11 @@ class RexpayService
                     : $http->get($fullUrl);
 
                 $json = $response->json();
+                $debugAttempts[$endpoint['path']] = [
+                    'http' => $response->status(),
+                    'body' => is_array($json) ? $json : mb_substr($response->body(), 0, 250),
+                ];
+
                 if (! $response->successful() || ! is_array($json)) {
                     continue;
                 }
@@ -186,26 +192,36 @@ class RexpayService
                     continue;
                 }
 
-                if (str_contains($endpoint['path'], 'getPayments') && isset($json['data']) && is_array($json['data'])) {
-                    $matched = collect($json['data'])->first(function ($item) use ($reference): bool {
-                        if (! is_array($item)) {
-                            return false;
+                if (str_contains($endpoint['path'], 'getPayments')) {
+                    $list = $json['data']['content'] ?? ($json['data'] ?? null);
+                    if (is_array($list)) {
+                        $matched = collect($list)->first(function ($item) use ($reference): bool {
+                            if (! is_array($item)) {
+                                return false;
+                            }
+
+                            return (string) ($item['reference'] ?? $item['transactionReference'] ?? '') === $reference;
+                        });
+
+                        if (! is_array($matched)) {
+                            continue;
                         }
 
-                        return (string) ($item['reference'] ?? $item['transactionReference'] ?? '') === $reference;
-                    });
-
-                    if (! is_array($matched)) {
-                        continue;
+                        $json = ['data' => $matched];
                     }
-
-                    $json = ['data' => $matched];
                 }
 
                 $lastPayload = $json;
                 $lastUrl = $endpoint['path'];
 
                 if ($this->isSuccessfulPayload($json)) {
+                    Log::info('RexPay verify succeeded', [
+                        'reference' => $reference,
+                        'working_url' => $endpoint['path'],
+                        'status' => $this->extractStatusLabel($json),
+                        'amount' => $this->extractAmount($json),
+                    ]);
+
                     return [
                         'ok' => true,
                         'status' => $this->extractStatusLabel($json),
@@ -216,16 +232,31 @@ class RexpayService
                     ];
                 }
             } catch (\Throwable $e) {
+                $debugAttempts[$endpoint['path']] = ['error' => $e->getMessage()];
                 Log::warning("RexPay verify attempt failed on {$fullUrl}: {$e->getMessage()}");
             }
         }
 
+        $statusLabel = is_array($lastPayload) ? $this->extractStatusLabel($lastPayload) : 'pending';
+        $isTerminalFailed = is_array($lastPayload) && $this->isFailedPayload($lastPayload);
+        $message = is_array($lastPayload)
+            ? $this->extractReasonMessage($lastPayload, $isTerminalFailed ? 'RexPay declined or failed this transaction.' : 'Payment not yet confirmed by RexPay.')
+            : 'Payment not yet confirmed by RexPay.';
+
+        Log::info('RexPay verify did not confirm payment', [
+            'reference' => $reference,
+            'status' => $statusLabel,
+            'terminal_failed' => $isTerminalFailed,
+            'attempts' => $debugAttempts,
+        ]);
+
         return [
             'ok' => false,
-            'status' => is_array($lastPayload) ? $this->extractStatusLabel($lastPayload) : 'pending',
+            'terminal_failed' => $isTerminalFailed,
+            'status' => $statusLabel,
             'amount' => is_array($lastPayload) ? $this->extractAmount($lastPayload) : null,
             'working_url' => $lastUrl,
-            'message' => 'Payment not yet confirmed by RexPay.',
+            'message' => $message,
             'raw' => $lastPayload,
         ];
     }
@@ -354,6 +385,60 @@ class RexpayService
         }
 
         return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $json
+     */
+    public function isFailedPayload(array $json): bool
+    {
+        $failedLabels = ['failed', 'declined', 'cancelled', 'canceled', 'expired', 'transaction failed', 'reversed', 'error'];
+
+        $statusCandidates = [
+            $json['data']['status'] ?? null,
+            $json['status'] ?? null,
+            $json['data']['paymentStatus'] ?? null,
+            $json['paymentStatus'] ?? null,
+            $json['data']['transactionStatus'] ?? null,
+            $json['transactionStatus'] ?? null,
+            $json['data']['responseDescription'] ?? null,
+            $json['responseDescription'] ?? null,
+        ];
+
+        foreach ($statusCandidates as $candidate) {
+            if (! is_scalar($candidate)) {
+                continue;
+            }
+            $normalized = strtolower(trim((string) $candidate));
+            if ($normalized !== '' && in_array($normalized, $failedLabels, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $json
+     */
+    protected function extractReasonMessage(array $json, string $fallback): string
+    {
+        $candidates = [
+            $json['data']['responseDescription'] ?? null,
+            $json['responseDescription'] ?? null,
+            $json['data']['responseMessage'] ?? null,
+            $json['responseMessage'] ?? null,
+            $json['data']['message'] ?? null,
+            $json['message'] ?? null,
+        ];
+
+        foreach ($candidates as $val) {
+            if (is_scalar($val) && trim((string) $val) !== '') {
+                return trim((string) $val);
+            }
+        }
+
+        return $fallback;
     }
 
     /**

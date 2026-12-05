@@ -7,6 +7,7 @@ use App\Models\Transaction;
 use App\Models\WebhookLog;
 use App\Services\PaystackService;
 use App\Services\RexpayService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
@@ -91,7 +92,7 @@ class WebhookController extends Controller
         return response('OK', 200);
     }
 
-    public function rexpay(Request $request, RexpayService $rexpay): Response
+    public function rexpay(Request $request, RexpayService $rexpay): JsonResponse
     {
         $rawBody = $request->getContent();
         $payload = json_decode($rawBody, true);
@@ -117,7 +118,7 @@ class WebhookController extends Controller
                 'created_at' => now(),
             ]);
 
-            return response('Missing Reference', 400);
+            return response()->json(['status' => 'error', 'message' => 'Missing Reference'], 400);
         }
 
         // Route shared-merchant RexPay webhooks cleanly to sibling sites when configured
@@ -149,7 +150,7 @@ class WebhookController extends Controller
                     'created_at' => now(),
                 ]);
 
-                return response('Forwarded', 200);
+                return response()->json(['status' => 'success', 'message' => 'Forwarded'], 200);
             }
         }
 
@@ -164,7 +165,7 @@ class WebhookController extends Controller
                 'created_at' => now(),
             ]);
 
-            return response('Acknowledged', 200);
+            return response()->json(['status' => 'acknowledged', 'message' => 'Pending verification'], 200);
         }
 
         $tx = Transaction::query()
@@ -234,6 +235,6 @@ class WebhookController extends Controller
             'created_at' => now(),
         ]);
 
-        return response('OK', 200);
+        return response()->json(['status' => 'success', 'message' => 'State processed cleanly.'], 200);
     }
 }

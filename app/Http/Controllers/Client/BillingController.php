@@ -177,8 +177,8 @@ class BillingController extends Controller
 
         $client = $request->user()->workspaceOwner();
         $amount = round((float) $data['amount'], 2);
-        // Strictly alphanumeric + distinct RXPUSSD prefix so shared-merchant webhooks route cleanly across apps
-        $reference = 'RXPUSSD'.now()->format('YmdHis').$client->id.strtoupper(Str::random(3));
+        // Compact 16-char strictly alphanumeric reference (prevents bank-switch/NIBSS truncation at >20-24 chars)
+        $reference = 'RXPU'.strtoupper(bin2hex(random_bytes(6)));
 
         Transaction::create([
             'client_id' => $client->id,
@@ -258,8 +258,15 @@ class BillingController extends Controller
 
         $result = $rexpay->verify($reference);
         if (! $result['ok']) {
+            if (! empty($result['terminal_failed']) && strtolower((string) $tx->status) === 'pending') {
+                $tx->update(['status' => 'failed']);
+            }
+
+            $statusLabel = trim((string) ($result['status'] ?? 'pending'));
+            $detail = trim((string) ($result['message'] ?? 'Payment not yet confirmed by RexPay.'));
+
             return redirect()->route('billing.index')->withErrors([
-                'billing' => $result['message'] ?? 'RexPay payment is still pending or failed. Complete payment or click Verify again in a moment.',
+                'billing' => "{$detail} (RexPay status: {$statusLabel}).",
             ]);
         }
 
@@ -310,9 +317,14 @@ class BillingController extends Controller
 
         $result = $rexpay->verify($reference);
         if (! $result['ok']) {
+            $isFailed = ! empty($result['terminal_failed']);
+            if ($isFailed && strtolower((string) $tx->status) === 'pending') {
+                $tx->update(['status' => 'failed']);
+            }
+
             return response()->json([
                 'ok' => false,
-                'status' => strtolower((string) ($result['status'] ?? 'pending')),
+                'status' => $isFailed ? 'failed' : strtolower((string) ($result['status'] ?? 'pending')),
                 'message' => $result['message'] ?? 'Awaiting confirmation from RexPay...',
             ]);
         }
