@@ -51,14 +51,39 @@
     <div class="grid grid-cols-12 gap-6">
         <div class="box col-span-12 lg:col-span-4 border border-n30">
             <h4 class="h4 bb-dashed pb-4 mb-4">Wallet Funding &amp; CRM Invoices</h4>
-            @if (! $paystackReady)
+            @php
+                $hasRex = (bool) ($rexpayReady ?? false);
+                $hasPay = (bool) ($paystackReady ?? false);
+                $defaultGateway = $hasRex ? 'rexpay' : ($hasPay ? 'paystack' : 'rexpay');
+                $defaultAction = $defaultGateway === 'rexpay' ? route('billing.rexpay') : route('billing.paystack');
+            @endphp
+            @if (! $hasRex && ! $hasPay)
                 <div class="mb-4 rounded-xl bg-primary/10 p-3.5 text-xs text-[#0B3A75] dark:text-[#22C7F8] space-y-1.5">
                     <p class="font-bold">Direct Q4 Payment Gateway Integration Pending</p>
                     <p>Online self-checkout is paused while Q4I finalizes direct payment integration. Recurring invoices are managed via <strong>crm.q4iltd.com</strong>, or contact <strong>support@q4iltd.com</strong> for instant wallet credits.</p>
                 </div>
+            @elseif ($hasRex)
+                <div class="mb-4 rounded-xl bg-[#10B981]/10 border border-[#10B981]/30 p-3 text-xs text-[#065F46] dark:text-[#34D399] flex items-center gap-2">
+                    <i class="las la-shield-alt text-base"></i>
+                    <span>Instant card, transfer &amp; USSD top-ups secured by <strong>RexPay</strong>.</span>
+                </div>
             @endif
-            <form method="POST" action="{{ route('billing.paystack') }}" class="space-y-4">
+            <form id="wallet-fund-form" method="POST" action="{{ $defaultAction }}" class="space-y-4">
                 @csrf
+                @if ($hasRex && $hasPay)
+                    <div>
+                        <label for="gateway_selector" class="block font-medium mb-2 text-xs">Payment Gateway</label>
+                        <select id="gateway_selector" class="w-full rounded-3xl border border-n30 bg-primary/5 px-4 py-2.5 text-sm">
+                            <option value="{{ route('billing.rexpay') }}" selected>RexPay (Card / Transfer / USSD)</option>
+                            <option value="{{ route('billing.paystack') }}">Paystack</option>
+                        </select>
+                    </div>
+                @elseif ($hasRex || $hasPay)
+                    <div class="flex items-center justify-between rounded-2xl border border-n30 bg-primary/5 px-3.5 py-2 text-xs">
+                        <span class="text-n100">Active Gateway</span>
+                        <span class="font-semibold text-primary uppercase">{{ $defaultGateway }}</span>
+                    </div>
+                @endif
                 <div>
                     <label for="amount" class="block font-medium mb-2">Amount (NGN)</label>
                     <input type="number" name="amount" id="amount" min="100" step="100" value="{{ old('amount', 5000) }}" required
@@ -66,9 +91,21 @@
                 </div>
                 <button type="submit" class="btn-primary w-full justify-center">
                     <i class="las la-credit-card"></i>
-                    <span>Fund Wallet</span>
+                    <span>Fund Wallet {{ $hasRex ? 'via RexPay' : ($hasPay ? 'via Paystack' : '') }}</span>
                 </button>
             </form>
+
+            @if (session('pending_rexpay_reference'))
+                <div class="mt-4 rounded-2xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3 text-xs space-y-2">
+                    <p class="font-semibold text-[#B45309]">Pending RexPay Reference: <code>{{ session('pending_rexpay_reference') }}</code></p>
+                    <div class="flex flex-wrap gap-2">
+                        <a href="{{ route('billing.rexpay.callback', ['reference' => session('pending_rexpay_reference')]) }}"
+                            class="btn-outline py-1 px-3 text-xs">
+                            <i class="las la-sync"></i> Verify Payment Now
+                        </a>
+                    </div>
+                </div>
+            @endif
         </div>
 
         <div class="box col-span-12 lg:col-span-8 border border-n30">
@@ -100,10 +137,19 @@
                                     </span>
                                 </td>
                                 <td class="px-4 py-2.5 text-xs text-n100">{{ optional($tx->created_at)->format('Y-m-d H:i') }}</td>
-                                <td class="px-4 py-2.5">
+                                <td class="px-4 py-2.5 flex flex-wrap items-center gap-2">
                                     <a href="{{ route('billing.receipt', $tx) }}" class="text-xs font-semibold text-[#0878F8] hover:underline">
                                         <i class="las la-file-invoice"></i> View / PDF
                                     </a>
+                                    @if (strtolower((string) $tx->status) === 'pending' && strtolower((string) $tx->gateway) === 'rexpay')
+                                        <a href="{{ route('billing.rexpay.callback', ['reference' => $tx->reference]) }}" class="text-xs font-semibold text-[#10B981] hover:underline">
+                                            <i class="las la-sync"></i> Verify
+                                        </a>
+                                    @elseif (strtolower((string) $tx->status) === 'pending' && strtolower((string) $tx->gateway) === 'paystack')
+                                        <a href="{{ route('billing.verify', ['reference' => $tx->reference]) }}" class="text-xs font-semibold text-[#10B981] hover:underline">
+                                            <i class="las la-sync"></i> Verify
+                                        </a>
+                                    @endif
                                 </td>
                             </tr>
                         @empty
@@ -167,3 +213,17 @@
     @endif
 </div>
 @endsection
+
+@push('page-js')
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const selector = document.getElementById('gateway_selector');
+    const form = document.getElementById('wallet-fund-form');
+    if (selector && form) {
+        selector.addEventListener('change', () => {
+            form.setAttribute('action', selector.value);
+        });
+    }
+});
+</script>
+@endpush

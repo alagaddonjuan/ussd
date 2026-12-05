@@ -249,8 +249,8 @@ class AdminPortalTest extends TestCase
             'upstream_cost' => 0,
             'hops' => 4,
             'status' => 'In Progress',
-            'created_at' => now(),
-            'logged_at' => now(),
+            'created_at' => '2026-11-27 11:02:00',
+            'logged_at' => '2026-11-27 11:02:00',
         ]);
 
         // Live AJAX endpoint returns JSON payload without full page reload

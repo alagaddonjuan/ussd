@@ -6,6 +6,7 @@ use App\Models\Client;
 use App\Models\Transaction;
 use App\Models\WebhookLog;
 use App\Services\PaystackService;
+use App\Services\RexpayService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
@@ -82,6 +83,119 @@ class WebhookController extends Controller
             'endpoint' => '/billing/webhook',
             'status_code' => 200,
             'outcome' => ($event['event'] ?? 'ok'),
+            'payload' => mb_substr($rawBody, 0, 500),
+            'created_at' => now(),
+        ]);
+
+        return response('OK', 200);
+    }
+
+    public function rexpay(Request $request, RexpayService $rexpay): Response
+    {
+        $rawBody = $request->getContent();
+        $payload = json_decode($rawBody, true);
+        if (! is_array($payload)) {
+            $payload = $request->all();
+        }
+
+        $reference = trim((string) (
+            $payload['reference']
+            ?? $payload['transactionReference']
+            ?? data_get($payload, 'data.reference')
+            ?? data_get($payload, 'data.transactionReference')
+            ?? ''
+        ));
+
+        if ($reference === '') {
+            WebhookLog::create([
+                'provider' => 'rexpay',
+                'endpoint' => '/billing/webhook/rexpay',
+                'status_code' => 400,
+                'outcome' => 'missing_reference',
+                'payload' => mb_substr($rawBody, 0, 500),
+                'created_at' => now(),
+            ]);
+
+            return response('Missing Reference', 400);
+        }
+
+        $verifyResult = $rexpay->verify($reference);
+        if (empty($verifyResult['ok'])) {
+            WebhookLog::create([
+                'provider' => 'rexpay',
+                'endpoint' => '/billing/webhook/rexpay',
+                'status_code' => 200,
+                'outcome' => 'ok',
+                'payload' => mb_substr($rawBody, 0, 500),
+                'created_at' => now(),
+            ]);
+
+            return response('Acknowledged', 200);
+        }
+
+        $tx = Transaction::query()
+            ->where('reference', $reference)
+            ->where('gateway', 'rexpay')
+            ->first();
+
+        $outcome = 'charge.success';
+        if ($tx) {
+            $settled = $rexpay->settleTransaction($tx, $verifyResult);
+            if (! empty($settled['partial'])) {
+                $outcome = 'partial_payment';
+            }
+            if (! empty($settled['settled'])) {
+                Log::info('RexPay webhook credited client', [
+                    'client_id' => $tx->client_id,
+                    'reference' => $reference,
+                    'tokens' => $settled['credited'] ?? $tx->amount,
+                ]);
+            }
+        } else {
+            $clientId = (int) (
+                data_get($payload, 'metadata.client_id')
+                ?? data_get($payload, 'data.metadata.client_id')
+                ?? data_get($verifyResult, 'raw.data.metadata.client_id')
+                ?? data_get($verifyResult, 'raw.metadata.client_id')
+                ?? 0
+            );
+            $verifiedAmount = (float) ($verifyResult['amount'] ?? 0);
+
+            if ($clientId > 0 && $verifiedAmount > 0 && Client::query()->whereKey($clientId)->exists()) {
+                $tokenAmount = (int) round($verifiedAmount);
+                DB::transaction(function () use ($reference, $clientId, $tokenAmount): void {
+                    if (Transaction::query()->where('reference', $reference)->lockForUpdate()->exists()) {
+                        return;
+                    }
+
+                    Transaction::create([
+                        'client_id' => $clientId,
+                        'type' => 'credit',
+                        'reference' => $reference,
+                        'amount' => $tokenAmount,
+                        'tokens_purchased' => $tokenAmount,
+                        'status' => 'success',
+                        'gateway' => 'rexpay',
+                        'notes' => 'Wallet top-up via RexPay webhook',
+                        'created_at' => now(),
+                    ]);
+
+                    Client::query()->whereKey($clientId)->increment('token_balance', $tokenAmount);
+                });
+
+                Log::info('RexPay webhook created and credited transaction', [
+                    'client_id' => $clientId,
+                    'reference' => $reference,
+                    'tokens' => $tokenAmount,
+                ]);
+            }
+        }
+
+        WebhookLog::create([
+            'provider' => 'rexpay',
+            'endpoint' => '/billing/webhook/rexpay',
+            'status_code' => 200,
+            'outcome' => $outcome,
             'payload' => mb_substr($rawBody, 0, 500),
             'created_at' => now(),
         ]);

@@ -6,17 +6,24 @@ use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\Transaction;
 use App\Services\PaystackService;
+use App\Services\RexpayService;
 use App\Services\WalletLedgerService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class BillingController extends Controller
 {
-    public function index(Request $request, PaystackService $paystack, WalletLedgerService $ledgerService): View
-    {
+    public function index(
+        Request $request,
+        PaystackService $paystack,
+        RexpayService $rexpay,
+        WalletLedgerService $ledgerService
+    ): View {
         $client = $request->user()->workspaceOwner();
 
         $transactions = Transaction::query()
@@ -26,8 +33,9 @@ class BillingController extends Controller
 
         $ledger = $ledgerService->buildLedger($client);
         $paystackReady = $paystack->isConfigured();
+        $rexpayReady = $rexpay->isConfigured();
 
-        return view('client.billing', compact('client', 'transactions', 'paystackReady', 'ledger'));
+        return view('client.billing', compact('client', 'transactions', 'paystackReady', 'rexpayReady', 'ledger'));
     }
 
     public function exportLedger(Request $request, WalletLedgerService $ledgerService): StreamedResponse
@@ -149,5 +157,172 @@ class BillingController extends Controller
         });
 
         return redirect()->route('billing.index')->with('status', "Wallet credited with ₦{$creditAmount} successfully.");
+    }
+
+    public function initializeRexpay(Request $request, RexpayService $rexpay): RedirectResponse|JsonResponse
+    {
+        $data = $request->validate([
+            'amount' => ['required', 'numeric', 'min:100', 'max:10000000'],
+        ]);
+
+        $client = $request->user()->workspaceOwner();
+        $amount = round((float) $data['amount'], 2);
+        $reference = 'RXP-'.now()->timestamp.'-'.$client->id.'-'.strtoupper(Str::random(5));
+
+        Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'credit',
+            'reference' => $reference,
+            'amount' => $amount,
+            'tokens_purchased' => (int) round($amount),
+            'status' => 'Pending',
+            'gateway' => 'rexpay',
+            'notes' => 'Wallet top-up via RexPay checkout',
+            'created_at' => now(),
+        ]);
+
+        $init = $rexpay->initialize(
+            (string) $client->email,
+            $amount,
+            $reference,
+            route('billing.rexpay.callback', ['reference' => $reference]),
+            $client->id,
+            route('rexpay.webhook'),
+            $client->business_name ?: $client->name
+        );
+
+        if (! $init['ok'] || empty($init['authorization_url'])) {
+            Transaction::query()->where('reference', $reference)->update(['status' => 'failed']);
+            $msg = $init['message'] ?? 'Could not initialize RexPay checkout.';
+
+            if ($request->expectsJson()) {
+                return response()->json(['ok' => false, 'message' => $msg], 422);
+            }
+
+            return back()->withErrors(['amount' => $msg]);
+        }
+
+        $request->session()->put('pending_rexpay_reference', $reference);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'ok' => true,
+                'reference' => $reference,
+                'redirect' => $init['authorization_url'],
+            ]);
+        }
+
+        return redirect()->away($init['authorization_url']);
+    }
+
+    public function verifyRexpay(Request $request, RexpayService $rexpay): RedirectResponse
+    {
+        $reference = trim((string) (
+            $request->query('reference')
+            ?: $request->query('transactionReference')
+            ?: $request->query('trxref')
+            ?: session('pending_rexpay_reference', '')
+        ));
+
+        if ($reference === '') {
+            return redirect()->route('billing.index')->withErrors(['billing' => 'Missing RexPay payment reference.']);
+        }
+
+        $workspace = $request->user()->workspaceOwner();
+        $tx = Transaction::query()
+            ->where('reference', $reference)
+            ->where('client_id', $workspace->id)
+            ->where('gateway', 'rexpay')
+            ->first();
+
+        if (! $tx) {
+            return redirect()->route('billing.index')->withErrors(['billing' => 'RexPay transaction not found.']);
+        }
+
+        if (strtolower((string) $tx->status) === 'success') {
+            $request->session()->forget('pending_rexpay_reference');
+
+            return redirect()->route('billing.index')->with('status', 'RexPay payment already verified and credited.');
+        }
+
+        $result = $rexpay->verify($reference);
+        if (! $result['ok']) {
+            return redirect()->route('billing.index')->withErrors([
+                'billing' => $result['message'] ?? 'RexPay payment is still pending or failed. Complete payment or click Verify again in a moment.',
+            ]);
+        }
+
+        $settled = $rexpay->settleTransaction($tx, $result);
+        if (empty($settled['settled']) && empty($settled['already_settled'])) {
+            return redirect()->route('billing.index')->withErrors(['billing' => $settled['message']]);
+        }
+
+        $request->session()->forget('pending_rexpay_reference');
+
+        return redirect()->route('billing.index')->with('status', $settled['message']);
+    }
+
+    public function rexpayStatus(Request $request, RexpayService $rexpay): JsonResponse
+    {
+        $reference = trim((string) (
+            $request->query('reference')
+            ?: $request->query('ref')
+            ?: session('pending_rexpay_reference', '')
+        ));
+
+        if ($reference === '') {
+            return response()->json(['ok' => false, 'status' => 'missing', 'message' => 'No pending RexPay reference.']);
+        }
+
+        $workspace = $request->user()->workspaceOwner();
+        $tx = Transaction::query()
+            ->where('reference', $reference)
+            ->where('client_id', $workspace->id)
+            ->where('gateway', 'rexpay')
+            ->first();
+
+        if (! $tx) {
+            return response()->json(['ok' => false, 'status' => 'not_found', 'message' => 'Transaction not found.'], 404);
+        }
+
+        if (strtolower((string) $tx->status) === 'success') {
+            $request->session()->forget('pending_rexpay_reference');
+
+            return response()->json([
+                'ok' => true,
+                'status' => 'success',
+                'message' => 'Payment confirmed.',
+                'balance' => round((float) ($workspace->fresh()?->token_balance ?? $workspace->token_balance), 2),
+                'redirect' => route('billing.index'),
+            ]);
+        }
+
+        $result = $rexpay->verify($reference);
+        if (! $result['ok']) {
+            return response()->json([
+                'ok' => false,
+                'status' => strtolower((string) ($result['status'] ?? 'pending')),
+                'message' => $result['message'] ?? 'Awaiting confirmation from RexPay...',
+            ]);
+        }
+
+        $settled = $rexpay->settleTransaction($tx, $result);
+        if (! empty($settled['settled']) || ! empty($settled['already_settled'])) {
+            $request->session()->forget('pending_rexpay_reference');
+
+            return response()->json([
+                'ok' => true,
+                'status' => 'success',
+                'message' => $settled['message'],
+                'balance' => round((float) ($workspace->fresh()?->token_balance ?? $workspace->token_balance), 2),
+                'redirect' => route('billing.index'),
+            ]);
+        }
+
+        return response()->json([
+            'ok' => false,
+            'status' => ! empty($settled['partial']) ? 'partial' : 'pending',
+            'message' => $settled['message'],
+        ]);
     }
 }

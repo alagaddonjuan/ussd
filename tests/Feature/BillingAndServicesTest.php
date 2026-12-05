@@ -10,9 +10,11 @@ use App\Models\PricingTier;
 use App\Models\ServicePrice;
 use App\Models\Transaction;
 use App\Models\UssdMenu;
+use App\Models\WebhookLog;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
@@ -267,5 +269,248 @@ class BillingAndServicesTest extends TestCase
 
         $this->artisan('q4:remind-maintenance')->assertExitCode(0);
         Mail::assertSentTimes(MaintenanceReminderMail::class, 1);
+    }
+
+    public function test_rexpay_checkout_initialization_status_polling_and_callback_verification(): void
+    {
+        config([
+            'services.rexpay.base_url' => 'https://pgs.globalaccelerex.com',
+            'services.rexpay.cps_base_url' => 'https://cps.globalaccelerex.com',
+            'services.rexpay.client_id' => 'michaela_test',
+            'services.rexpay.secret_key' => 'secret_test_key',
+        ]);
+
+        $client = Client::create([
+            'name' => 'RexPay Client',
+            'business_name' => 'RexPay Enterprise Ltd',
+            'email' => 'rexpay@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'token_balance' => 100,
+            'status' => 'active',
+        ]);
+
+        $this->actingAs($client)
+            ->get(route('billing.index'))
+            ->assertOk()
+            ->assertSee('RexPay')
+            ->assertDontSee('Direct Q4 Payment Gateway Integration Pending');
+
+        $verifyApproved = false;
+        Http::fake(function ($request) use (&$verifyApproved) {
+            if (str_contains($request->url(), '/api/pgs/payment/v2/createPayment')) {
+                $this->assertTrue($request->hasHeader('Authorization'));
+                $this->assertEquals(5000, $request['amount']);
+                $this->assertSame('NGN', $request['currency']);
+                $this->assertSame('rexpay@q4test.ng', $request['email']);
+
+                return Http::response([
+                    'reference' => $request['reference'],
+                    'data' => [
+                        'paymentUrl' => 'https://checkout.globalaccelerex.com/pay/session-xyz',
+                    ],
+                ], 200);
+            }
+
+            if (str_contains($request->url(), '/api/cps/v1/getTransactionStatus')) {
+                if (! $verifyApproved) {
+                    return Http::response([
+                        'responseCode' => '09',
+                        'responseDescription' => 'PENDING',
+                    ], 200);
+                }
+
+                return Http::response([
+                    'responseCode' => '00',
+                    'responseDescription' => 'TRANSACTION SUCCESSFUL',
+                    'amount' => '5000.00',
+                ], 200);
+            }
+
+            return Http::response(['responseMessage' => 'No static resource'], 404);
+        });
+
+        // 1. Initialize RexPay checkout
+        $initRes = $this->actingAs($client)
+            ->post(route('billing.rexpay'), ['amount' => 5000]);
+
+        $initRes->assertRedirect('https://checkout.globalaccelerex.com/pay/session-xyz');
+        $tx = Transaction::query()->where('client_id', $client->id)->where('gateway', 'rexpay')->first();
+        $this->assertNotNull($tx);
+        $this->assertSame('Pending', $tx->status);
+
+        // 2. Spoofed redirect ?status=success must NEVER credit when RexPay API says PENDING
+        $this->actingAs($client)
+            ->get(route('billing.rexpay.callback', ['reference' => $tx->reference, 'status' => 'success']))
+            ->assertRedirect(route('billing.index'))
+            ->assertSessionHasErrors('billing');
+
+        $this->assertEquals(100, $client->fresh()->token_balance);
+
+        // 3. Once RexPay returns 00 SUCCESSFUL, status polling credits atomically
+        $verifyApproved = true;
+        $this->actingAs($client)
+            ->getJson(route('billing.rexpay.status', ['reference' => $tx->reference]))
+            ->assertOk()
+            ->assertJson([
+                'ok' => true,
+                'status' => 'success',
+                'balance' => 5100.0,
+            ]);
+
+        $this->assertEquals(5100, $client->fresh()->token_balance);
+        $this->assertSame('success', $tx->fresh()->status);
+
+        // 4. Subsequent callback must NOT double-credit
+        $this->actingAs($client)
+            ->get(route('billing.rexpay.callback', ['reference' => $tx->reference]))
+            ->assertRedirect(route('billing.index'))
+            ->assertSessionHas('status');
+
+        $this->assertEquals(5100, $client->fresh()->token_balance);
+    }
+
+    public function test_rexpay_multi_endpoint_fallback_and_partial_payment_guard(): void
+    {
+        config([
+            'services.rexpay.base_url' => 'https://pgs.globalaccelerex.com',
+            'services.rexpay.cps_base_url' => 'https://cps.globalaccelerex.com',
+            'services.rexpay.client_id' => 'michaela_test',
+            'services.rexpay.secret_key' => 'secret_test_key',
+        ]);
+
+        $client = Client::create([
+            'name' => 'Fallback Client',
+            'email' => 'fallback@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'token_balance' => 250,
+            'status' => 'active',
+        ]);
+
+        $partialTx = Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'credit',
+            'reference' => 'RXP-PARTIAL-01',
+            'amount' => 5000,
+            'tokens_purchased' => 5000,
+            'status' => 'Pending',
+            'gateway' => 'rexpay',
+        ]);
+
+        $fullTx = Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'credit',
+            'reference' => 'RXP-FULL-02',
+            'amount' => 5000,
+            'tokens_purchased' => 5000,
+            'status' => 'Pending',
+            'gateway' => 'rexpay',
+        ]);
+
+        Http::fake(function ($request) {
+            if (str_contains($request->url(), '/api/cps/v1/getTransactionStatus')) {
+                return Http::response(['message' => 'Not found'], 404);
+            }
+            if (str_contains($request->url(), '/api/pgs/payment/v1/getTransactionStatus')) {
+                return Http::response(['responseMessage' => 'No static resource api/pgs/payment/v1'], 200);
+            }
+            if (str_contains($request->url(), '/api/pgs/payment/v2/getTransactionStatus')) {
+                $ref = (string) ($request['transactionReference'] ?? $request['reference'] ?? '');
+
+                return Http::response([
+                    'data' => [
+                        'status' => 'SUCCESS',
+                        'amount' => $ref === 'RXP-PARTIAL-01' ? 2000 : 5000,
+                    ],
+                ], 200);
+            }
+
+            return Http::response([], 404);
+        });
+
+        // Underpayment must NOT credit wallet
+        $this->actingAs($client)
+            ->get(route('billing.rexpay.callback', ['reference' => $partialTx->reference]))
+            ->assertRedirect(route('billing.index'))
+            ->assertSessionHasErrors('billing');
+
+        $this->assertEquals(250, $client->fresh()->token_balance);
+        $this->assertSame('partial', $partialTx->fresh()->status);
+
+        // Full payment via PGS v2 fallback credits cleanly
+        $this->actingAs($client)
+            ->get(route('billing.rexpay.callback', ['reference' => $fullTx->reference]))
+            ->assertRedirect(route('billing.index'))
+            ->assertSessionHas('status');
+
+        $this->assertEquals(5250, $client->fresh()->token_balance);
+        $this->assertSame('success', $fullTx->fresh()->status);
+    }
+
+    public function test_rexpay_webhook_verifies_server_to_server_and_is_idempotent(): void
+    {
+        config([
+            'services.rexpay.base_url' => 'https://pgs.globalaccelerex.com',
+            'services.rexpay.cps_base_url' => 'https://cps.globalaccelerex.com',
+            'services.rexpay.client_id' => 'michaela_test',
+            'services.rexpay.secret_key' => 'secret_test_key',
+        ]);
+
+        $client = Client::create([
+            'name' => 'Webhook RexPay',
+            'email' => 'wh-rexpay@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'token_balance' => 300,
+            'status' => 'active',
+        ]);
+
+        Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'credit',
+            'reference' => 'RXP-WH-100',
+            'amount' => 10000,
+            'tokens_purchased' => 10000,
+            'status' => 'Pending',
+            'gateway' => 'rexpay',
+        ]);
+
+        $serverConfirmed = false;
+        Http::fake(function ($request) use (&$serverConfirmed) {
+            if (str_contains($request->url(), '/api/cps/v1/getTransactionStatus')) {
+                return $serverConfirmed
+                    ? Http::response(['responseCode' => '00', 'amount' => 10000], 200)
+                    : Http::response(['responseCode' => '09', 'status' => 'PENDING'], 200);
+            }
+
+            return Http::response([], 404);
+        });
+
+        // Unverified webhook event while server says PENDING must NOT credit
+        $this->postJson('/billing/webhook/rexpay', [
+            'reference' => 'RXP-WH-100',
+            'status' => 'SUCCESSFUL',
+        ])->assertOk();
+
+        $this->assertEquals(300, $client->fresh()->token_balance);
+
+        // Verified webhook event credits once
+        $serverConfirmed = true;
+        $this->postJson('/billing/webhook/rexpay', [
+            'transactionReference' => 'RXP-WH-100',
+            'status' => 'SUCCESS',
+        ])->assertOk();
+
+        $this->assertEquals(10300, $client->fresh()->token_balance);
+        $this->assertDatabaseHas('webhook_logs', [
+            'provider' => 'rexpay',
+            'endpoint' => '/billing/webhook/rexpay',
+            'outcome' => 'charge.success',
+        ]);
+
+        // Duplicate webhook delivery must NOT double-credit
+        $this->postJson('/billing/webhook/rexpay', [
+            'reference' => 'RXP-WH-100',
+        ])->assertOk();
+
+        $this->assertEquals(10300, $client->fresh()->token_balance);
     }
 }

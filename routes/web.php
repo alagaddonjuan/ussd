@@ -24,6 +24,7 @@ Route::post('/ussd', [UssdCallbackController::class, 'handle'])->name('ussd.call
 Route::post('/ussd/events', [UssdCallbackController::class, 'events'])->name('ussd.events');
 Route::post('/ussd_callback', [UssdCallbackController::class, 'handle'])->name('ussd.callback.legacy');
 Route::post('/billing/webhook', [WebhookController::class, 'paystack'])->name('paystack.webhook');
+Route::post('/billing/webhook/rexpay', [WebhookController::class, 'rexpay'])->name('rexpay.webhook');
 
 /*
 |--------------------------------------------------------------------------
@@ -102,6 +103,9 @@ Route::middleware(['auth', 'active.client'])->group(function () {
     Route::get('/billing/transactions/{transaction}/receipt', [BillingController::class, 'receipt'])->name('billing.receipt');
     Route::post('/billing/paystack', [BillingController::class, 'initializePaystack'])->middleware('workspace.can:billing.manage')->name('billing.paystack');
     Route::get('/billing/verify', [BillingController::class, 'verifyPaystack'])->middleware('workspace.can:billing.manage')->name('billing.verify');
+    Route::post('/billing/rexpay', [BillingController::class, 'initializeRexpay'])->middleware('workspace.can:billing.manage')->name('billing.rexpay');
+    Route::get('/billing/rexpay/callback', [BillingController::class, 'verifyRexpay'])->middleware('workspace.can:billing.manage')->name('billing.rexpay.callback');
+    Route::get('/billing/rexpay/status', [BillingController::class, 'rexpayStatus'])->middleware('workspace.can:billing.manage')->name('billing.rexpay.status');
 
     // Monthly USSD Reports (Excel & Dashboard Summary)
     Route::get('/reports/monthly', [ReportController::class, 'monthly'])->name('reports.monthly');

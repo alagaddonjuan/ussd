@@ -39,6 +39,13 @@ return [
         'base_url' => env('PAYSTACK_BASE_URL', 'https://api.paystack.co'),
     ],
 
+    'rexpay' => [
+        'base_url' => env('REXPAY_PGS_BASE_URL', env('GATEWAY_BASE_URL', env('REXPAY_BASE_URL', 'https://pgs.globalaccelerex.com'))),
+        'cps_base_url' => env('REXPAY_CPS_BASE_URL', env('GATEWAY_CPS_BASE_URL')),
+        'client_id' => env('REXPAY_USERNAME', env('GATEWAY_CLIENT_ID', env('REXPAY_CLIENT_ID'))),
+        'secret_key' => env('REXPAY_SECRET_KEY', env('GATEWAY_SECRET_KEY')),
+    ],
+
     'squad' => [
         'secret_key' => env('SQUAD_SECRET_KEY'),
         'public_key' => env('SQUAD_PUBLIC_KEY'),

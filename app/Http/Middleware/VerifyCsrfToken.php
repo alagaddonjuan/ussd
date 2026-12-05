@@ -15,5 +15,6 @@ class VerifyCsrfToken extends Middleware
         'api/v1/ussd',
         'api/v1/ussd/*',
         'billing/webhook',
+        'billing/webhook/rexpay',
     ];
 }
