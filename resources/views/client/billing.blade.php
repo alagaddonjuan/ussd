@@ -89,10 +89,11 @@
                     <input type="number" name="amount" id="amount" min="100" step="100" value="{{ old('amount', 5000) }}" required
                         class="w-full rounded-3xl border border-n30 bg-primary/5 px-4 py-3 text-sm" />
                 </div>
-                <button type="submit" class="btn-primary w-full justify-center">
+                <button type="submit" id="wallet-fund-submit" class="btn-primary w-full justify-center">
                     <i class="las la-credit-card"></i>
                     <span>Fund Wallet {{ $hasRex ? 'via RexPay' : ($hasPay ? 'via Paystack' : '') }}</span>
                 </button>
+                <div id="rexpay-inline-error" class="hidden rounded-2xl bg-error/10 border border-error/30 p-3 text-xs text-error"></div>
             </form>
 
             @if (session('pending_rexpay_reference'))
@@ -211,6 +212,41 @@
             </div>
         </div>
     @endif
+
+    <!-- RexPay Auto-Polling Payment Overlay -->
+    <div id="rexpay-polling-modal" class="hidden fixed inset-0 z-[90] flex items-center justify-center bg-black/55 backdrop-blur-[2px] p-4" role="dialog" aria-modal="true" aria-labelledby="rexpay-modal-title">
+        <div class="box w-full max-w-md border border-n30 bg-n0 p-6 shadow-2xl space-y-4">
+            <div class="flex items-start justify-between gap-3 bb-dashed pb-3">
+                <div class="flex items-center gap-3">
+                    <span class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+                        <i class="las la-sync la-spin text-xl" id="rexpay-modal-spinner"></i>
+                    </span>
+                    <div>
+                        <h5 id="rexpay-modal-title" class="h5">Awaiting RexPay Payment</h5>
+                        <p class="text-[11px] text-n100">Ref: <code id="rexpay-modal-ref">—</code></p>
+                    </div>
+                </div>
+                <button type="button" id="rexpay-modal-close" class="text-n100 hover:text-error" aria-label="Close payment watcher">
+                    <i class="las la-times text-xl"></i>
+                </button>
+            </div>
+
+            <p id="rexpay-modal-status" class="text-xs sm:text-sm text-n200 dark:text-slate-200 leading-relaxed">
+                Complete your card or bank transfer in the newly opened RexPay tab. Even if RexPay stays on its receipt page, this window automatically detects confirmation and credits your wallet.
+            </p>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <a id="rexpay-reopen-link" href="#" target="_blank" rel="noopener" class="btn-outline py-2 px-3 text-xs">
+                    <i class="las la-external-link-alt"></i> Open Checkout Tab
+                </a>
+                <div class="flex items-center gap-2">
+                    <a id="rexpay-verify-link" href="#" class="btn-primary py-2 px-4 text-xs">
+                        <i class="las la-check-circle"></i> Verify Now
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
 @endsection
 
@@ -219,11 +255,138 @@
 document.addEventListener('DOMContentLoaded', () => {
     const selector = document.getElementById('gateway_selector');
     const form = document.getElementById('wallet-fund-form');
+    const rexpayInitUrl = @json(route('billing.rexpay'));
+    const rexpayStatusBase = @json(route('billing.rexpay.status'));
+    const rexpayCallbackBase = @json(route('billing.rexpay.callback'));
+    const submitBtn = document.getElementById('wallet-fund-submit');
+    const errorBox = document.getElementById('rexpay-inline-error');
+
+    const modal = document.getElementById('rexpay-polling-modal');
+    const modalRef = document.getElementById('rexpay-modal-ref');
+    const modalStatus = document.getElementById('rexpay-modal-status');
+    const modalSpinner = document.getElementById('rexpay-modal-spinner');
+    const reopenLink = document.getElementById('rexpay-reopen-link');
+    const verifyLink = document.getElementById('rexpay-verify-link');
+    const closeBtn = document.getElementById('rexpay-modal-close');
+
+    let pollTimer = null;
+    let checkoutTab = null;
+
     if (selector && form) {
         selector.addEventListener('change', () => {
             form.setAttribute('action', selector.value);
+            if (submitBtn) {
+                const span = submitBtn.querySelector('span');
+                if (span) {
+                    span.textContent = selector.value === rexpayInitUrl ? 'Fund Wallet via RexPay' : 'Fund Wallet via Paystack';
+                }
+            }
         });
     }
+
+    function stopPolling() {
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+    }
+
+    closeBtn?.addEventListener('click', () => {
+        stopPolling();
+        modal?.classList.add('hidden');
+    });
+
+    if (!form) return;
+
+    form.addEventListener('submit', async (e) => {
+        if (form.getAttribute('action') !== rexpayInitUrl) {
+            return; // Normal POST for Paystack
+        }
+
+        e.preventDefault();
+        errorBox?.classList.add('hidden');
+        if (submitBtn) submitBtn.disabled = true;
+
+        // Open tab synchronously during user interaction to avoid browser popup blockers
+        checkoutTab = window.open('about:blank', '_blank');
+
+        try {
+            const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content')
+                || form.querySelector('input[name="_token"]')?.value
+                || '';
+
+            const res = await fetch(rexpayInitUrl, {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': csrf,
+                },
+                credentials: 'same-origin',
+                body: new FormData(form),
+            });
+
+            const data = await res.json();
+            if (!res.ok || !data.ok || !data.redirect) {
+                throw new Error(data.message || 'Unable to start RexPay checkout.');
+            }
+
+            if (checkoutTab && !checkoutTab.closed) {
+                checkoutTab.location.href = data.redirect;
+            } else {
+                // Popup blocked fallback: redirect cleanly in same tab
+                window.location.href = data.redirect;
+                return;
+            }
+
+            if (modalRef) modalRef.textContent = data.reference;
+            if (reopenLink) reopenLink.href = data.redirect;
+            if (verifyLink) verifyLink.href = `${rexpayCallbackBase}?reference=${encodeURIComponent(data.reference)}`;
+            if (modalStatus) {
+                modalStatus.textContent = 'Complete your card or bank transfer in the newly opened RexPay tab. Even if RexPay stays on its receipt page, this window automatically detects confirmation and credits your wallet.';
+                modalStatus.classList.remove('text-[#10B981]', 'font-semibold');
+            }
+            modalSpinner?.classList.add('la-spin');
+            modal?.classList.remove('hidden');
+
+            stopPolling();
+            pollTimer = setInterval(async () => {
+                try {
+                    const sRes = await fetch(`${rexpayStatusBase}?reference=${encodeURIComponent(data.reference)}`, {
+                        headers: { 'Accept': 'application/json' },
+                        credentials: 'same-origin',
+                    });
+                    const sData = await sRes.json();
+                    if (sData.ok && sData.status === 'success') {
+                        stopPolling();
+                        try {
+                            if (checkoutTab && !checkoutTab.closed) checkoutTab.close();
+                        } catch (_) {}
+                        modalSpinner?.classList.remove('la-spin');
+                        if (modalStatus) {
+                            modalStatus.textContent = sData.message || 'Payment confirmed! Updating your wallet...';
+                            modalStatus.classList.add('text-[#10B981]', 'font-semibold');
+                        }
+                        window.location.href = sData.redirect || window.location.href;
+                    } else if (sData.status === 'partial') {
+                        stopPolling();
+                        window.location.href = `${rexpayCallbackBase}?reference=${encodeURIComponent(data.reference)}`;
+                    }
+                } catch (_) {
+                    // Transient network hiccup during polling; retry on next tick
+                }
+            }, 3000);
+        } catch (err) {
+            try {
+                if (checkoutTab && !checkoutTab.closed) checkoutTab.close();
+            } catch (_) {}
+            if (errorBox) {
+                errorBox.textContent = err?.message || 'RexPay initialization failed.';
+                errorBox.classList.remove('hidden');
+            }
+        } finally {
+            if (submitBtn) submitBtn.disabled = false;
+        }
+    });
 });
 </script>
 @endpush

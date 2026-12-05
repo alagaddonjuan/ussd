@@ -10,6 +10,7 @@ use App\Services\RexpayService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 class WebhookController extends Controller
@@ -117,6 +118,39 @@ class WebhookController extends Controller
             ]);
 
             return response('Missing Reference', 400);
+        }
+
+        // Route shared-merchant RexPay webhooks cleanly to sibling sites when configured
+        $upperRef = strtoupper($reference);
+        if (! str_starts_with($upperRef, 'RXP')) {
+            $forwardTarget = match (true) {
+                str_starts_with($upperRef, 'EVNT'), str_starts_with($upperRef, 'EVT') => trim((string) config('services.rexpay.events_webhook_url', '')),
+                str_starts_with($upperRef, 'HOST'), str_starts_with($upperRef, 'WHMCS') => trim((string) config('services.rexpay.hosting_webhook_url', '')),
+                default => '',
+            };
+
+            if ($forwardTarget !== '') {
+                try {
+                    Http::timeout(8)->asJson()->post($forwardTarget, $payload);
+                } catch (\Throwable $e) {
+                    Log::warning('RexPay shared webhook forward failed', [
+                        'reference' => $reference,
+                        'target' => $forwardTarget,
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+
+                WebhookLog::create([
+                    'provider' => 'rexpay',
+                    'endpoint' => '/billing/webhook/rexpay',
+                    'status_code' => 200,
+                    'outcome' => 'ok',
+                    'payload' => mb_substr($rawBody, 0, 500),
+                    'created_at' => now(),
+                ]);
+
+                return response('Forwarded', 200);
+            }
         }
 
         $verifyResult = $rexpay->verify($reference);

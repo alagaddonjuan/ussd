@@ -331,12 +331,19 @@ class BillingAndServicesTest extends TestCase
             return Http::response(['responseMessage' => 'No static resource'], 404);
         });
 
-        // 1. Initialize RexPay checkout
+        // 1. Initialize RexPay checkout (JSON endpoint for new-tab + polling modal AND redirect fallback)
+        $jsonInitRes = $this->actingAs($client)
+            ->postJson(route('billing.rexpay'), ['amount' => 5000])
+            ->assertOk()
+            ->assertJson(['ok' => true]);
+
+        $this->assertStringStartsWith('RXPUSSD', (string) $jsonInitRes->json('reference'));
+
         $initRes = $this->actingAs($client)
             ->post(route('billing.rexpay'), ['amount' => 5000]);
 
         $initRes->assertRedirect('https://checkout.globalaccelerex.com/pay/session-xyz');
-        $tx = Transaction::query()->where('client_id', $client->id)->where('gateway', 'rexpay')->first();
+        $tx = Transaction::query()->where('client_id', $client->id)->where('gateway', 'rexpay')->orderByDesc('id')->first();
         $this->assertNotNull($tx);
         $this->assertSame('Pending', $tx->status);
 
@@ -514,5 +521,29 @@ class BillingAndServicesTest extends TestCase
         ])->assertOk();
 
         $this->assertEquals(10300, $client->fresh()->token_balance);
+
+        // Shared-merchant webhook forwarding routes EVNT* & HOST* prefixes when configured
+        config([
+            'services.rexpay.events_webhook_url' => 'https://eventio.website/api/rexpay/webhook',
+            'services.rexpay.hosting_webhook_url' => 'https://q4host.com/modules/gateways/callback/rexpay.php',
+        ]);
+
+        Http::fake([
+            'https://eventio.website/*' => Http::response(['ok' => true], 200),
+            'https://q4host.com/*' => Http::response(['ok' => true], 200),
+        ]);
+
+        $this->postJson('/billing/webhook/rexpay', [
+            'reference' => 'EVNT20261205ABC',
+            'status' => 'SUCCESSFUL',
+        ])->assertOk();
+
+        $this->postJson('/billing/webhook/rexpay', [
+            'reference' => 'HOST20261205XYZ',
+            'status' => 'SUCCESSFUL',
+        ])->assertOk();
+
+        Http::assertSent(fn ($req) => $req->url() === 'https://eventio.website/api/rexpay/webhook' && $req['reference'] === 'EVNT20261205ABC');
+        Http::assertSent(fn ($req) => $req->url() === 'https://q4host.com/modules/gateways/callback/rexpay.php' && $req['reference'] === 'HOST20261205XYZ');
     }
 }

@@ -177,8 +177,8 @@ class BillingController extends Controller
 
         $client = $request->user()->workspaceOwner();
         $amount = round((float) $data['amount'], 2);
-        // Global Accelerex RexPay enforces strictly alphanumeric reference strings (no hyphens)
-        $reference = 'RXP'.now()->format('YmdHis').$client->id.strtoupper(Str::random(4));
+        // Strictly alphanumeric + distinct RXPUSSD prefix so shared-merchant webhooks route cleanly across apps
+        $reference = 'RXPUSSD'.now()->format('YmdHis').$client->id.strtoupper(Str::random(3));
 
         Transaction::create([
             'client_id' => $client->id,

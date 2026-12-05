@@ -312,12 +312,16 @@ class RexpayService
      */
     public function isSuccessfulPayload(array $json): bool
     {
-        $successLabels = ['successful', 'success', 'paid', 'approved', 'completed', 'transaction successful'];
+        $successLabels = ['successful', 'success', 'payment successful', 'paid', 'approved', 'completed', 'done', 'transaction successful'];
         $successCodes = ['00', '0'];
 
         $statusCandidates = [
             $json['data']['status'] ?? null,
             $json['status'] ?? null,
+            $json['data']['paymentStatus'] ?? null,
+            $json['paymentStatus'] ?? null,
+            $json['data']['paymentState'] ?? null,
+            $json['paymentState'] ?? null,
             $json['data']['transactionStatus'] ?? null,
             $json['transactionStatus'] ?? null,
             $json['data']['responseDescription'] ?? null,

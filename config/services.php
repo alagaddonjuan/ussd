@@ -44,6 +44,8 @@ return [
         'cps_base_url' => env('REXPAY_CPS_BASE_URL', env('GATEWAY_CPS_BASE_URL')),
         'client_id' => env('REXPAY_USERNAME', env('GATEWAY_CLIENT_ID', env('REXPAY_CLIENT_ID'))),
         'secret_key' => env('REXPAY_SECRET_KEY', env('GATEWAY_SECRET_KEY')),
+        'events_webhook_url' => env('REXPAY_EVENTS_WEBHOOK_URL'),
+        'hosting_webhook_url' => env('REXPAY_HOSTING_WEBHOOK_URL'),
     ],
 
     'squad' => [
