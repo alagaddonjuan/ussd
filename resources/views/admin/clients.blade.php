@@ -47,10 +47,19 @@
                     @endif
                 </p>
             </div>
-            <button type="button" id="load-perfex-invoices-btn" class="btn-primary py-2 px-4 text-xs">
-                <i class="las la-file-invoice"></i>
-                <span>Test &amp; Load Perfex Invoices</span>
-            </button>
+            <div class="flex flex-wrap gap-2">
+                <form method="POST" action="{{ route('admin.perfex.sync-paid') }}">
+                    @csrf
+                    <button type="submit" class="btn-secondary py-2 px-4 text-xs">
+                        <i class="las la-sync"></i>
+                        <span>Sync Paid Invoices &amp; Reactivate</span>
+                    </button>
+                </form>
+                <button type="button" id="load-perfex-invoices-btn" class="btn-primary py-2 px-4 text-xs">
+                    <i class="las la-file-invoice"></i>
+                    <span>Test &amp; Load Perfex Invoices</span>
+                </button>
+            </div>
         </div>
 
         <div id="perfex-invoices-panel" class="hidden mt-4 border-t border-n30 pt-4 space-y-4">

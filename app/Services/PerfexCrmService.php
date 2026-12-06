@@ -2,10 +2,12 @@
 
 namespace App\Services;
 
+use App\Models\AdminAuditLog;
 use App\Models\Client;
 use App\Models\Transaction;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 
 class PerfexCrmService
 {
@@ -431,5 +433,98 @@ class PerfexCrmService
         }
 
         return "Perfex CRM {$action} failed (HTTP {$status})".($msg ? ": {$msg}" : '.');
+    }
+
+    /**
+     * Check Perfex CRM for Paid invoices and reactivate suspended USSD client accounts.
+     *
+     * @return array{ok: bool, reactivated: int, clients: array<int, string>, message: string}
+     */
+    public function syncPaidInvoicesAndReactivate(?Client $onlyClient = null): array
+    {
+        $invoicesRes = $this->fetchInvoices($onlyClient?->perfex_client_id ?: null);
+        if (! $invoicesRes['ok']) {
+            return [
+                'ok' => false,
+                'reactivated' => 0,
+                'clients' => [],
+                'message' => $invoicesRes['message'],
+            ];
+        }
+
+        $paidInvoices = array_filter(
+            $invoicesRes['invoices'],
+            fn (array $inv): bool => strtolower(trim((string) ($inv['status'] ?? ''))) === 'paid'
+        );
+
+        if (empty($paidInvoices)) {
+            return [
+                'ok' => true,
+                'reactivated' => 0,
+                'clients' => [],
+                'message' => 'No paid Perfex CRM invoices found to reactivate.',
+            ];
+        }
+
+        $hasAuditTable = Schema::hasTable('admin_audit_logs');
+        $reactivated = [];
+
+        foreach ($paidInvoices as $inv) {
+            $perfexClientId = (int) ($inv['clientid'] ?? 0);
+            if ($perfexClientId <= 0) {
+                continue;
+            }
+
+            $client = $onlyClient
+                ? ((int) $onlyClient->perfex_client_id === $perfexClientId ? $onlyClient->fresh() : null)
+                : Client::query()->where('perfex_client_id', $perfexClientId)->first();
+
+            if (! $client || $client->status !== 'suspended') {
+                continue;
+            }
+
+            $invId = trim((string) ($inv['id'] ?? $inv['number'] ?? ''));
+            if ($invId === '') {
+                continue;
+            }
+
+            if ($hasAuditTable) {
+                $alreadyProcessed = AdminAuditLog::query()
+                    ->where('action', 'perfex.invoice_paid_reactivated')
+                    ->where('target_client_id', $client->id)
+                    ->where('details', 'like', "%Perfex Invoice #{$invId}%")
+                    ->exists();
+
+                if ($alreadyProcessed) {
+                    continue;
+                }
+            }
+
+            $client->update(['status' => 'active']);
+            $reactivated[] = $client->name;
+
+            if ($hasAuditTable) {
+                AdminAuditLog::create([
+                    'actor_id' => auth()->id(),
+                    'target_client_id' => $client->id,
+                    'action' => 'perfex.invoice_paid_reactivated',
+                    'details' => "Reactivated {$client->name} after Perfex Invoice #{$invId} (".($inv['number'] ?? $invId).') was marked Paid',
+                    'ip_address' => app()->bound('request') ? request()->ip() : null,
+                    'created_at' => now(),
+                ]);
+            }
+        }
+
+        $count = count($reactivated);
+        $msg = $count > 0
+            ? "Reactivated {$count} suspended account(s) from paid Perfex CRM invoices: ".implode(', ', $reactivated).'.'
+            : 'Checked paid Perfex CRM invoices — no newly paid suspended accounts needed reactivation.';
+
+        return [
+            'ok' => true,
+            'reactivated' => $count,
+            'clients' => $reactivated,
+            'message' => $msg,
+        ];
     }
 }

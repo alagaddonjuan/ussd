@@ -355,6 +355,21 @@ class AdminController extends Controller
         return back()->with('status', $result['message']);
     }
 
+    public function syncPerfexPaidInvoices(Request $request, PerfexCrmService $perfex): RedirectResponse
+    {
+        $client = null;
+        if ($request->filled('client_id')) {
+            $client = Client::query()->find((int) $request->input('client_id'));
+        }
+
+        $res = $perfex->syncPaidInvoicesAndReactivate($client);
+        if (! $res['ok']) {
+            return back()->withErrors(['perfex' => $res['message']]);
+        }
+
+        return back()->with('status', $res['message']);
+    }
+
     public function chargeMaintenance(Request $request, MaintenanceBillingService $billing): RedirectResponse
     {
         $summary = $billing->billDueClients(

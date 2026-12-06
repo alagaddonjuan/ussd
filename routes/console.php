@@ -5,6 +5,7 @@ use App\Models\WebhookLog;
 use App\Services\AfricasTalkingService;
 use App\Services\MaintenanceBillingService;
 use App\Services\MonthlyUssdReportService;
+use App\Services\PerfexCrmService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -103,7 +104,25 @@ Artisan::command('q4:generate-monthly-reports {--month= : Target YYYY-MM month (
     $this->info("Generated {$res['generated']} monthly Excel USSD report(s)".($email ? " (emailed {$res['emailed']})" : '')." for {$res['month']}.");
 })->purpose('Automatically generate monthly USSD Excel reports for active clients');
 
+Artisan::command('q4:sync-perfex-paid', function (PerfexCrmService $perfex) {
+    if (! $perfex->isConfigured()) {
+        $this->line('Perfex CRM not configured; skipping.');
+
+        return;
+    }
+
+    $res = $perfex->syncPaidInvoicesAndReactivate();
+    if (! $res['ok']) {
+        $this->warn($res['message']);
+
+        return;
+    }
+
+    $this->info($res['message']);
+})->purpose('Sync paid Perfex CRM invoices and reactivate suspended USSD client accounts');
+
 Schedule::command('q4:bill-maintenance --suspend')->monthlyOn(1, '00:05');
 Schedule::command('q4:generate-monthly-reports --email')->monthlyOn(1, '00:15');
 Schedule::command('q4:remind-maintenance')->monthlyOn(20, '08:00');
 Schedule::command('q4:health-check')->hourly();
+Schedule::command('q4:sync-perfex-paid')->everyTenMinutes();

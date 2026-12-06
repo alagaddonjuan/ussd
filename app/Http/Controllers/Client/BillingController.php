@@ -258,8 +258,13 @@ class BillingController extends Controller
 
         $result = $rexpay->verify($reference);
         if (! $result['ok']) {
-            if (! empty($result['terminal_failed']) && strtolower((string) $tx->status) === 'pending') {
-                $tx->update(['status' => 'failed']);
+            if (! empty($result['terminal_failed'])) {
+                if (strtolower((string) $tx->status) === 'pending') {
+                    $tx->update(['status' => 'failed']);
+                }
+                if (session('pending_rexpay_reference') === $reference) {
+                    $request->session()->forget('pending_rexpay_reference');
+                }
             }
 
             $statusLabel = trim((string) ($result['status'] ?? 'pending'));
@@ -318,8 +323,13 @@ class BillingController extends Controller
         $result = $rexpay->verify($reference);
         if (! $result['ok']) {
             $isFailed = ! empty($result['terminal_failed']);
-            if ($isFailed && strtolower((string) $tx->status) === 'pending') {
-                $tx->update(['status' => 'failed']);
+            if ($isFailed) {
+                if (strtolower((string) $tx->status) === 'pending') {
+                    $tx->update(['status' => 'failed']);
+                }
+                if (session('pending_rexpay_reference') === $reference) {
+                    $request->session()->forget('pending_rexpay_reference');
+                }
             }
 
             return response()->json([

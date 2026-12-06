@@ -548,4 +548,54 @@ class BillingAndServicesTest extends TestCase
         Http::assertSent(fn ($req) => $req->url() === 'https://eventio.website/api/rexpay/webhook' && $req['reference'] === 'EVNT20261205ABC');
         Http::assertSent(fn ($req) => $req->url() === 'https://q4host.com/modules/gateways/callback/rexpay.php' && $req['reference'] === 'HOST20261205XYZ');
     }
+
+    public function test_rexpay_transaction_not_successful_marks_failed_and_clears_pending_reference(): void
+    {
+        config([
+            'services.rexpay.base_url' => 'https://pgs.globalaccelerex.com',
+            'services.rexpay.cps_base_url' => 'https://cps.globalaccelerex.com',
+            'services.rexpay.client_id' => 'michaela_test',
+            'services.rexpay.secret_key' => 'secret_test_key',
+        ]);
+
+        $client = Client::create([
+            'name' => 'Failed RexPay Client',
+            'email' => 'fail-rexpay@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'token_balance' => 1000,
+            'status' => 'active',
+        ]);
+
+        $tx = Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'credit',
+            'reference' => 'RXPUDEAD00011122',
+            'amount' => 500,
+            'tokens_purchased' => 500,
+            'status' => 'Pending',
+            'gateway' => 'rexpay',
+        ]);
+
+        Http::fake([
+            'https://cps.globalaccelerex.com/*' => Http::response([
+                'responseCode' => '02',
+                'responseDescription' => 'Transaction not successful',
+                'status' => 'Transaction not successful',
+            ], 200),
+            'https://pgs.globalaccelerex.com/*' => Http::response([
+                'responseCode' => '02',
+                'responseDescription' => 'Transaction not successful',
+            ], 200),
+        ]);
+
+        $this->actingAs($client)
+            ->withSession(['pending_rexpay_reference' => $tx->reference])
+            ->get(route('billing.rexpay.callback', ['reference' => $tx->reference]))
+            ->assertRedirect(route('billing.index'))
+            ->assertSessionHasErrors('billing')
+            ->assertSessionMissing('pending_rexpay_reference');
+
+        $this->assertSame('failed', $tx->fresh()->status);
+        $this->assertEquals(1000, $client->fresh()->token_balance);
+    }
 }

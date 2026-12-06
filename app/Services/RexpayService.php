@@ -392,7 +392,19 @@ class RexpayService
      */
     public function isFailedPayload(array $json): bool
     {
-        $failedLabels = ['failed', 'declined', 'cancelled', 'canceled', 'expired', 'transaction failed', 'reversed', 'error'];
+        $failedLabels = [
+            'failed',
+            'declined',
+            'cancelled',
+            'canceled',
+            'expired',
+            'transaction failed',
+            'transaction not successful',
+            'not successful',
+            'unsuccessful',
+            'reversed',
+            'error',
+        ];
 
         $statusCandidates = [
             $json['data']['status'] ?? null,

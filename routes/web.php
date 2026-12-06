@@ -154,6 +154,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
         Route::get('/clients/{client}/kyc', [AdminController::class, 'downloadKyc'])->name('clients.kyc.download');
         Route::post('/clients/{client}/perfex-invoice', [AdminController::class, 'pushPerfexInvoice'])->name('clients.perfex-invoice');
         Route::get('/perfex/invoices', [AdminController::class, 'perfexInvoices'])->name('perfex.invoices');
+        Route::post('/perfex/sync-paid', [AdminController::class, 'syncPerfexPaidInvoices'])->name('perfex.sync-paid');
         Route::post('/clients/{client}/transaction', [AdminController::class, 'manualTransaction'])->name('clients.transaction');
         Route::post('/clients/bill-maintenance', [AdminController::class, 'chargeMaintenance'])->name('clients.bill-maintenance');
 

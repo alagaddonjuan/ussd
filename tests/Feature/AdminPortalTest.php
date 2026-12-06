@@ -1434,4 +1434,58 @@ class AdminPortalTest extends TestCase
         $this->assertStringContainsString('Period Top-Ups Breakdown', $topupS1);
         $this->assertStringNotContainsString('943,715', $topupS1);
     }
+
+    public function test_perfex_paid_invoice_sync_reactivates_suspended_client_idempotently(): void
+    {
+        config([
+            'services.perfex.url' => 'https://crm.q4iltd.com',
+            'services.perfex.api_token' => 'test-perfex-token',
+            'services.perfex.api_prefix' => 'q4i_api/api',
+        ]);
+
+        $admin = Client::create([
+            'name' => 'Q4 Admin',
+            'email' => 'admin-perfex@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'status' => 'active',
+        ]);
+
+        $suspended = Client::create([
+            'name' => 'Modern Lottery',
+            'email' => 'lottery-perfex@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'status' => 'suspended',
+            'perfex_client_id' => 2,
+            'token_balance' => 102267,
+        ]);
+
+        Http::fake([
+            'https://crm.q4iltd.com/q4i_api/api/invoices*' => Http::response([
+                [
+                    'id' => 2,
+                    'number' => 2,
+                    'formatted_number' => 'Q4-INV-000002',
+                    'clientid' => 2,
+                    'company' => 'Modern Lottery',
+                    'status' => '2', // Paid in Perfex
+                    'total' => '294300.00',
+                ],
+            ], 200),
+        ]);
+
+        // 1. Admin clicks Sync Paid Invoices & Reactivate -> reactivates Modern Lottery
+        $this->actingAs($admin)
+            ->post(route('admin.perfex.sync-paid'))
+            ->assertRedirect()
+            ->assertSessionHas('status');
+
+        $this->assertSame('active', $suspended->fresh()->status);
+
+        // 2. If admin manually suspends later, old Invoice #2 must NOT auto-undo the new suspension
+        $suspended->refresh();
+        $suspended->update(['status' => 'suspended']);
+        $this->artisan('q4:sync-perfex-paid')->assertExitCode(0);
+        $this->assertSame('suspended', $suspended->fresh()->status);
+    }
 }
