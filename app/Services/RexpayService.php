@@ -392,18 +392,14 @@ class RexpayService
      */
     public function isFailedPayload(array $json): bool
     {
+        // Note: Global Accelerex returns "Transaction not successful" (code 02) while a bank transfer
+        // is still awaiting settlement, so only explicit irreversible states are treated as terminal.
         $failedLabels = [
-            'failed',
             'declined',
             'cancelled',
             'canceled',
             'expired',
-            'transaction failed',
-            'transaction not successful',
-            'not successful',
-            'unsuccessful',
             'reversed',
-            'error',
         ];
 
         $statusCandidates = [

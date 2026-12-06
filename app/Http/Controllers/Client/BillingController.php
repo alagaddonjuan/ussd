@@ -323,18 +323,10 @@ class BillingController extends Controller
         $result = $rexpay->verify($reference);
         if (! $result['ok']) {
             $isFailed = ! empty($result['terminal_failed']);
-            if ($isFailed) {
-                if (strtolower((string) $tx->status) === 'pending') {
-                    $tx->update(['status' => 'failed']);
-                }
-                if (session('pending_rexpay_reference') === $reference) {
-                    $request->session()->forget('pending_rexpay_reference');
-                }
-            }
 
             return response()->json([
                 'ok' => false,
-                'status' => $isFailed ? 'failed' : strtolower((string) ($result['status'] ?? 'pending')),
+                'status' => $isFailed ? 'failed' : 'pending',
                 'message' => $result['message'] ?? 'Awaiting confirmation from RexPay...',
             ]);
         }

@@ -9,6 +9,15 @@
             <p class="text-sm text-n100 mt-1">Reference: <code>{{ $transaction->reference }}</code></p>
         </div>
         <div class="flex gap-3">
+            @if (strtolower((string) $transaction->status) !== 'success' && strtolower((string) $transaction->gateway) === 'rexpay')
+                <a href="{{ route('billing.rexpay.callback', ['reference' => $transaction->reference]) }}" class="btn-secondary">
+                    <i class="las la-sync"></i> Re-verify with RexPay
+                </a>
+            @elseif (strtolower((string) $transaction->status) !== 'success' && strtolower((string) $transaction->gateway) === 'paystack')
+                <a href="{{ route('billing.verify', ['reference' => $transaction->reference]) }}" class="btn-secondary">
+                    <i class="las la-sync"></i> Re-verify with Paystack
+                </a>
+            @endif
             <button type="button" onclick="window.print()" class="btn-primary">
                 <i class="las la-print"></i> Print / Save PDF
             </button>
@@ -25,7 +34,13 @@
                 <p class="text-xs text-n100">support@q4iltd.com &bull; ussd.q4iltd.com</p>
             </div>
             <div class="text-end">
-                <span class="rounded-full bg-[#10B981]/15 px-3.5 py-1 text-xs font-bold uppercase text-[#10B981]">
+                @php
+                    $txStatusLower = strtolower((string) $transaction->status);
+                    $statusBadgeClass = $txStatusLower === 'success'
+                        ? 'bg-[#10B981]/15 text-[#10B981]'
+                        : ($txStatusLower === 'failed' ? 'bg-error/15 text-error' : 'bg-[#F59E0B]/15 text-[#B45309]');
+                @endphp
+                <span class="rounded-full px-3.5 py-1 text-xs font-bold uppercase {{ $statusBadgeClass }}">
                     {{ ucfirst($transaction->status) }}
                 </span>
                 <p class="text-sm font-bold text-[#0B3A75] dark:text-white mt-3">Invoice / Receipt #{{ $transaction->id }}</p>

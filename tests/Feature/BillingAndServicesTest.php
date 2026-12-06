@@ -549,7 +549,7 @@ class BillingAndServicesTest extends TestCase
         Http::assertSent(fn ($req) => $req->url() === 'https://q4host.com/modules/gateways/callback/rexpay.php' && $req['reference'] === 'HOST20261205XYZ');
     }
 
-    public function test_rexpay_transaction_not_successful_marks_failed_and_clears_pending_reference(): void
+    public function test_rexpay_transaction_not_successful_stays_pending_and_failed_row_can_reverify(): void
     {
         config([
             'services.rexpay.base_url' => 'https://pgs.globalaccelerex.com',
@@ -566,36 +566,70 @@ class BillingAndServicesTest extends TestCase
             'status' => 'active',
         ]);
 
-        $tx = Transaction::create([
+        $pendingTx = Transaction::create([
             'client_id' => $client->id,
             'type' => 'credit',
-            'reference' => 'RXPUDEAD00011122',
+            'reference' => 'RXPU5A7A12E1F34C',
             'amount' => 500,
             'tokens_purchased' => 500,
             'status' => 'Pending',
             'gateway' => 'rexpay',
         ]);
 
-        Http::fake([
-            'https://cps.globalaccelerex.com/*' => Http::response([
-                'responseCode' => '02',
-                'responseDescription' => 'Transaction not successful',
-                'status' => 'Transaction not successful',
-            ], 200),
-            'https://pgs.globalaccelerex.com/*' => Http::response([
-                'responseCode' => '02',
-                'responseDescription' => 'Transaction not successful',
-            ], 200),
+        $failedTx = Transaction::create([
+            'client_id' => $client->id,
+            'type' => 'credit',
+            'reference' => 'RXPUFAILED000123',
+            'amount' => 500,
+            'tokens_purchased' => 500,
+            'status' => 'failed',
+            'gateway' => 'rexpay',
         ]);
 
-        $this->actingAs($client)
-            ->withSession(['pending_rexpay_reference' => $tx->reference])
-            ->get(route('billing.rexpay.callback', ['reference' => $tx->reference]))
-            ->assertRedirect(route('billing.index'))
-            ->assertSessionHasErrors('billing')
-            ->assertSessionMissing('pending_rexpay_reference');
+        $settled = false;
+        Http::fake(function () use (&$settled) {
+            if (! $settled) {
+                return Http::response([
+                    'responseCode' => '02',
+                    'responseDescription' => 'Transaction not successful',
+                    'status' => 'Transaction not successful',
+                ], 200);
+            }
 
-        $this->assertSame('failed', $tx->fresh()->status);
-        $this->assertEquals(1000, $client->fresh()->token_balance);
+            return Http::response([
+                'responseCode' => '00',
+                'responseDescription' => 'TRANSACTION SUCCESSFUL',
+                'amount' => 500,
+            ], 200);
+        });
+
+        // 1. "Transaction not successful" during polling must NOT prematurely fail a pending transfer
+        $this->actingAs($client)
+            ->getJson(route('billing.rexpay.status', ['reference' => $pendingTx->reference]))
+            ->assertOk()
+            ->assertJson(['ok' => false, 'status' => 'pending']);
+
+        $this->assertSame('Pending', $pendingTx->fresh()->status);
+
+        // 2. Re-verify link is visible on both /billing and receipt page for failed RexPay rows
+        $this->actingAs($client)
+            ->get(route('billing.index'))
+            ->assertOk()
+            ->assertSee('Re-verify');
+
+        $this->actingAs($client)
+            ->get(route('billing.receipt', $failedTx))
+            ->assertOk()
+            ->assertSee('Re-verify with RexPay');
+
+        // 3. Once RexPay settles, re-verifying the previously failed row credits wallet cleanly
+        $settled = true;
+        $this->actingAs($client)
+            ->get(route('billing.rexpay.callback', ['reference' => $failedTx->reference]))
+            ->assertRedirect(route('billing.index'))
+            ->assertSessionHas('status');
+
+        $this->assertSame('success', $failedTx->fresh()->status);
+        $this->assertEquals(1500, $client->fresh()->token_balance);
     }
 }

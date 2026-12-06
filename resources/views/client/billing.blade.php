@@ -142,13 +142,13 @@
                                     <a href="{{ route('billing.receipt', $tx) }}" class="text-xs font-semibold text-[#0878F8] hover:underline">
                                         <i class="las la-file-invoice"></i> View / PDF
                                     </a>
-                                    @if (strtolower((string) $tx->status) === 'pending' && strtolower((string) $tx->gateway) === 'rexpay')
+                                    @if (strtolower((string) $tx->status) !== 'success' && strtolower((string) $tx->gateway) === 'rexpay')
                                         <a href="{{ route('billing.rexpay.callback', ['reference' => $tx->reference]) }}" class="text-xs font-semibold text-[#10B981] hover:underline">
-                                            <i class="las la-sync"></i> Verify
+                                            <i class="las la-sync"></i> {{ strtolower((string) $tx->status) === 'pending' ? 'Verify' : 'Re-verify' }}
                                         </a>
-                                    @elseif (strtolower((string) $tx->status) === 'pending' && strtolower((string) $tx->gateway) === 'paystack')
+                                    @elseif (strtolower((string) $tx->status) !== 'success' && strtolower((string) $tx->gateway) === 'paystack')
                                         <a href="{{ route('billing.verify', ['reference' => $tx->reference]) }}" class="text-xs font-semibold text-[#10B981] hover:underline">
-                                            <i class="las la-sync"></i> Verify
+                                            <i class="las la-sync"></i> {{ strtolower((string) $tx->status) === 'pending' ? 'Verify' : 'Re-verify' }}
                                         </a>
                                     @endif
                                 </td>
