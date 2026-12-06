@@ -1488,4 +1488,54 @@ class AdminPortalTest extends TestCase
         $this->artisan('q4:sync-perfex-paid')->assertExitCode(0);
         $this->assertSame('suspended', $suspended->fresh()->status);
     }
+
+    public function test_admin_can_ping_rexpay_server_status_and_clients_cannot(): void
+    {
+        $admin = Client::create([
+            'name' => 'Q4 Admin',
+            'email' => 'admin-rexpay-health@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'status' => 'active',
+        ]);
+
+        $client = Client::create([
+            'name' => 'Regular Client',
+            'email' => 'client-rexpay-health@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => false,
+            'status' => 'active',
+            'token_balance' => 1000,
+        ]);
+
+        // Non-admin client must not be allowed to access admin RexPay health check
+        $this->actingAs($client)
+            ->getJson(route('admin.rexpay.health'))
+            ->assertStatus(403);
+
+        // Admin dashboard shows RexPay Server Status widget
+        $this->actingAs($admin)
+            ->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertSee('RexPay Server Status')
+            ->assertSee('Ping RexPay Now');
+
+        // When both checkout.myrexpay.ng and cps.globalaccelerex.com respond < 500, status is 'up'
+        Http::fake([
+            'https://checkout.myrexpay.ng' => Http::response('<html>RexPay</html>', 200),
+            'https://checkout.myrexpay.ng/*' => Http::response('<html>RexPay</html>', 200),
+            'https://cps.globalaccelerex.com/api/cps/v1/getTransactionStatus' => Http::response([
+                'responseCode' => '02',
+                'responseMessage' => 'Transaction not successful',
+            ], 200),
+        ]);
+
+        $this->actingAs($admin)
+            ->getJson(route('admin.rexpay.health'))
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('overall', 'up')
+            ->assertJsonPath('checks.checkout.up', true)
+            ->assertJsonPath('checks.api.up', true);
+    }
 }

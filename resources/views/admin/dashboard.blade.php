@@ -32,6 +32,40 @@
         </div>
     @endif
 
+    @php
+        $rxOverall = $rexpayHealth['overall'] ?? 'unknown';
+        $rxBadgeClass = match ($rxOverall) {
+            'up' => 'bg-[#10B981]/15 text-[#10B981]',
+            'degraded' => 'bg-[#F59E0B]/15 text-[#B45309]',
+            'down' => 'bg-error/15 text-error',
+            default => 'bg-n30/60 text-n100',
+        };
+        $rxLabel = match ($rxOverall) {
+            'up' => 'Online',
+            'degraded' => 'Degraded',
+            'down' => 'Offline / Unreachable',
+            default => 'Not Checked Yet',
+        };
+    @endphp
+    <div class="mb-6 rounded-2xl border border-n30 bg-n0 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3 text-xs">
+            <span class="font-semibold text-n700 dark:text-slate-100"><i class="las la-server text-base text-primary"></i> RexPay Server Status:</span>
+            <span id="rexpay-health-badge" class="rounded-full px-3 py-1 font-semibold {{ $rxBadgeClass }}">{{ $rxLabel }}</span>
+            <span id="rexpay-health-details" class="text-n100">
+                @if (! empty($rexpayHealth))
+                    Checkout: {{ $rexpayHealth['checks']['checkout']['message'] ?? '—' }} &bull;
+                    API: {{ $rexpayHealth['checks']['api']['message'] ?? '—' }}
+                    <span class="opacity-75">(Checked {{ $rexpayHealth['checked_at'] ?? '' }})</span>
+                @else
+                    Click "Ping RexPay Now" to test checkout.myrexpay.ng and Global Accelerex API reachability.
+                @endif
+            </span>
+        </div>
+        <button type="button" id="ping-rexpay-btn" class="btn-outline py-1.5 px-3.5 text-xs shrink-0">
+            <i class="las la-satellite-dish"></i> Ping RexPay Now
+        </button>
+    </div>
+
     <div class="grid grid-cols-12 gap-4 xxl:gap-6 mb-6">
         <div class="box col-span-12 bg-n0 min-[650px]:col-span-6 3xl:col-span-3 border border-n30 border-t-2 border-t-[#0878F8]">
             <div class="bb-dashed mb-4 flex items-center justify-between pb-3">
@@ -140,3 +174,57 @@
     </div>
 </div>
 @endsection
+
+@push('page-js')
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const btn = document.getElementById('ping-rexpay-btn');
+    const badge = document.getElementById('rexpay-health-badge');
+    const details = document.getElementById('rexpay-health-details');
+    const endpoint = @json(route('admin.rexpay.health'));
+
+    if (!btn) return;
+
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = '<i class="las la-sync la-spin"></i> Pinging...';
+
+        try {
+            const res = await fetch(endpoint, {
+                headers: { 'Accept': 'application/json' },
+                credentials: 'same-origin',
+            });
+            const data = await res.json();
+
+            const overall = data.overall || 'down';
+            if (badge) {
+                badge.className = 'rounded-full px-3 py-1 font-semibold ' + (
+                    overall === 'up'
+                        ? 'bg-[#10B981]/15 text-[#10B981]'
+                        : (overall === 'degraded' ? 'bg-[#F59E0B]/15 text-[#B45309]' : 'bg-error/15 text-error')
+                );
+                badge.textContent = overall === 'up' ? 'Online' : (overall === 'degraded' ? 'Degraded' : 'Offline / Unreachable');
+            }
+            if (details && data.checks) {
+                const c = data.checks.checkout?.message || '—';
+                const a = data.checks.api?.message || '—';
+                const t = data.checked_at || '';
+                details.textContent = `Checkout: ${c} • API: ${a} (Checked ${t})`;
+            }
+        } catch (err) {
+            if (badge) {
+                badge.className = 'rounded-full px-3 py-1 font-semibold bg-error/15 text-error';
+                badge.textContent = 'Check Failed';
+            }
+            if (details) {
+                details.textContent = 'Could not reach server health endpoint.';
+            }
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = originalHtml;
+        }
+    });
+});
+</script>
+@endpush

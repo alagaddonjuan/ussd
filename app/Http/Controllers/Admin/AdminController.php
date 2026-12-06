@@ -19,12 +19,14 @@ use App\Services\AfricasTalkingService;
 use App\Services\MaintenanceBillingService;
 use App\Services\MonthlyUssdReportService;
 use App\Services\PerfexCrmService;
+use App\Services\RexpayService;
 use App\Services\UssdEngineService;
 use App\Services\UssdReconciliationService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -94,6 +96,8 @@ class AdminController extends Controller
             ->limit(8)
             ->get();
 
+        $rexpayHealth = Cache::get('admin.rexpay_health_status');
+
         return view('admin.dashboard', compact(
             'totalClients',
             'totalSms',
@@ -108,8 +112,17 @@ class AdminController extends Controller
             'labels',
             'ussdSeries',
             'smsSeries',
-            'recentTransactions'
+            'recentTransactions',
+            'rexpayHealth'
         ));
+    }
+
+    public function rexpayHealth(RexpayService $rexpay): JsonResponse
+    {
+        $health = $rexpay->healthCheck();
+        Cache::put('admin.rexpay_health_status', $health, now()->addMinutes(5));
+
+        return response()->json($health);
     }
 
     public function clients(Request $request, PerfexCrmService $perfex): View

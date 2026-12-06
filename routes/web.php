@@ -185,5 +185,6 @@ Route::middleware(['auth', 'active.client'])->group(function () {
 
         Route::get('/announcements', [AdminController::class, 'announcements'])->name('announcements');
         Route::post('/announcements', [AdminController::class, 'sendAnnouncement'])->name('announcements.send');
+        Route::get('/rexpay/health', [AdminController::class, 'rexpayHealth'])->name('rexpay.health');
     });
 });

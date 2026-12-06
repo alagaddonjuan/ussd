@@ -516,4 +516,91 @@ class RexpayService
 
         return null;
     }
+
+    /**
+     * Probe RexPay checkout web host and Global Accelerex status API for admin health monitoring.
+     *
+     * @return array{
+     *   ok: bool,
+     *   overall: string,
+     *   checked_at: string,
+     *   checks: array{
+     *     checkout: array{up: bool, http_status: int|null, latency_ms: int, message: string},
+     *     api: array{up: bool, http_status: int|null, latency_ms: int, message: string}
+     *   }
+     * }
+     */
+    public function healthCheck(): array
+    {
+        $checkoutUrl = str_contains(strtolower($this->pgsBaseUrl()), 'sandbox')
+            ? 'https://checkout-sandbox.myrexpay.ng'
+            : 'https://checkout.myrexpay.ng';
+
+        $checkoutStart = microtime(true);
+        try {
+            $res = Http::timeout(5)->get($checkoutUrl);
+            $latency = (int) round((microtime(true) - $checkoutStart) * 1000);
+            $up = $res->status() < 500;
+            $checkoutCheck = [
+                'up' => $up,
+                'http_status' => $res->status(),
+                'latency_ms' => $latency,
+                'message' => $up ? "Reachable (HTTP {$res->status()}, {$latency}ms)" : "Server error (HTTP {$res->status()})",
+            ];
+        } catch (\Throwable $e) {
+            $latency = (int) round((microtime(true) - $checkoutStart) * 1000);
+            $checkoutCheck = [
+                'up' => false,
+                'http_status' => null,
+                'latency_ms' => $latency,
+                'message' => 'Unreachable: '.mb_substr($e->getMessage(), 0, 120),
+            ];
+        }
+
+        $apiStart = microtime(true);
+        try {
+            $http = $this->isConfigured()
+                ? Http::withBasicAuth($this->clientId(), $this->secretKey())
+                : Http::withHeaders([]);
+
+            $res = $http->acceptJson()
+                ->asJson()
+                ->timeout(5)
+                ->post("{$this->cpsBaseUrl()}/api/cps/v1/getTransactionStatus", [
+                    'transactionReference' => 'HEALTHCHECKPING',
+                ]);
+            $latency = (int) round((microtime(true) - $apiStart) * 1000);
+            $up = $res->status() < 500;
+            $apiCheck = [
+                'up' => $up,
+                'http_status' => $res->status(),
+                'latency_ms' => $latency,
+                'message' => $up ? "API responding (HTTP {$res->status()}, {$latency}ms)" : "API error (HTTP {$res->status()})",
+            ];
+        } catch (\Throwable $e) {
+            $latency = (int) round((microtime(true) - $apiStart) * 1000);
+            $apiCheck = [
+                'up' => false,
+                'http_status' => null,
+                'latency_ms' => $latency,
+                'message' => 'API unreachable: '.mb_substr($e->getMessage(), 0, 120),
+            ];
+        }
+
+        $overall = match (true) {
+            $checkoutCheck['up'] && $apiCheck['up'] => 'up',
+            $checkoutCheck['up'] || $apiCheck['up'] => 'degraded',
+            default => 'down',
+        };
+
+        return [
+            'ok' => $overall === 'up',
+            'overall' => $overall,
+            'checked_at' => now()->format('Y-m-d H:i:s'),
+            'checks' => [
+                'checkout' => $checkoutCheck,
+                'api' => $apiCheck,
+            ],
+        ];
+    }
 }
