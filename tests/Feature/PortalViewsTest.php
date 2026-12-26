@@ -99,7 +99,11 @@ class PortalViewsTest extends TestCase
         $this->actingAs($admin)->getJson('/dashboard/live')
             ->assertOk()
             ->assertJsonStructure(['token_balance', 'total_ussd', 'recent_ussd_html', 'updated_at']);
-        $this->actingAs($admin)->get('/services')->assertOk();
+        $this->actingAs($admin)->get('/services')
+            ->assertOk()
+            ->assertSee('QFOURI')
+            ->assertSee('QFOURIPROMO')
+            ->assertDontSee("Africa's Talking");
         $this->actingAs($admin)->get('/ussd-menus')->assertOk();
         $this->actingAs($admin)->getJson('/ussd-menus/logs/live')
             ->assertOk()

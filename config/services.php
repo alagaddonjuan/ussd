@@ -28,7 +28,8 @@ return [
     'africastalking' => [
         'username' => env('AT_USERNAME', 'sandbox'),
         'api_key' => env('AT_API_KEY'),
-        'sender_id' => env('AT_SENDER_ID'),
+        'sender_id' => env('AT_SENDER_ID') ?: 'QFOURI',
+        'promo_sender_id' => env('AT_PROMO_SENDER_ID') ?: 'QFOURIPROMO',
         'base_url' => env('AT_BASE_URL', 'https://api.africastalking.com'),
         'dry_run' => env('AT_DRY_RUN', true),
     ],

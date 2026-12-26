@@ -1059,6 +1059,11 @@ class AdminController extends Controller
             'audit' => $auditLogs->count(),
         ];
 
+        $at = app(AfricasTalkingService::class);
+        $atLive = $at->isLiveConfigured();
+        $atTxSender = $at->resolveSenderId('transactional');
+        $atPromoSender = $at->resolveSenderId('promotional');
+
         return compact(
             'tab',
             'search',
@@ -1072,7 +1077,10 @@ class AdminController extends Controller
             'transactions',
             'webhookLogs',
             'auditLogs',
-            'tabCounts'
+            'tabCounts',
+            'atLive',
+            'atTxSender',
+            'atPromoSender'
         );
     }
 

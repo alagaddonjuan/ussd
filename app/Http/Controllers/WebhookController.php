@@ -3,10 +3,13 @@
 namespace App\Http\Controllers;
 
 use App\Models\Client;
+use App\Models\SmsLog;
 use App\Models\Transaction;
 use App\Models\WebhookLog;
+use App\Services\AfricasTalkingService;
 use App\Services\PaystackService;
 use App\Services\RexpayService;
+use App\Services\UssdEngineService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -236,5 +239,79 @@ class WebhookController extends Controller
         ]);
 
         return response()->json(['status' => 'success', 'message' => 'State processed cleanly.'], 200);
+    }
+
+    public function smsDelivery(Request $request, UssdEngineService $engine): Response
+    {
+        $start = microtime(true);
+
+        $messageId = trim((string) ($request->input('id') ?? $request->input('messageId') ?? ''));
+        $status = trim((string) ($request->input('status') ?? ''));
+        $rawPhone = trim((string) ($request->input('phoneNumber') ?? ''));
+        $phone = AfricasTalkingService::normalizePhone($rawPhone) ?? $rawPhone;
+        $networkCode = trim((string) ($request->input('networkCode') ?? ''));
+        $failureReason = trim((string) ($request->input('failureReason') ?? $request->input('errorMessage') ?? ''));
+        $atCost = AfricasTalkingService::parseCostAmount($request->input('cost'));
+
+        $smsLog = null;
+        if ($messageId !== '') {
+            $smsLog = SmsLog::query()->where('message_id', $messageId)->orderByDesc('id')->first();
+        }
+        if (! $smsLog && $phone !== '') {
+            $smsLog = SmsLog::query()
+                ->where('phone_number', $phone)
+                ->where('created_at', '>=', now()->subDay())
+                ->orderByDesc('id')
+                ->first();
+        }
+
+        if ($smsLog) {
+            $updates = [];
+            if ($status !== '') {
+                $updates['status'] = $status;
+            }
+            if ($networkCode !== '') {
+                $updates['network_code'] = $engine->resolveNetworkName($networkCode, $phone);
+            }
+            if ($failureReason !== '') {
+                $updates['failure_reason'] = mb_substr($failureReason, 0, 250);
+            }
+            if ($atCost !== null) {
+                $updates['upstream_cost'] = $atCost;
+            }
+            if ($messageId !== '' && empty($smsLog->message_id)) {
+                $updates['message_id'] = $messageId;
+            }
+            if (in_array(strtolower($status), ['success', 'sent', 'failed', 'rejected'], true)) {
+                $updates['delivered_at'] = now();
+            }
+
+            if (! empty($updates)) {
+                $smsLog->update($updates);
+            }
+        }
+
+        $outcome = $status !== '' ? $status : 'ok';
+        try {
+            WebhookLog::create([
+                'provider' => 'sms_gateway',
+                'endpoint' => '/'.ltrim($request->path(), '/'),
+                'status_code' => 200,
+                'latency_ms' => (int) round((microtime(true) - $start) * 1000),
+                'outcome' => $outcome,
+                'payload' => mb_substr(json_encode([
+                    'id' => $messageId,
+                    'phoneNumber' => $phone,
+                    'networkCode' => $networkCode,
+                    'status' => $status,
+                    'failureReason' => $failureReason,
+                    'cost' => $request->input('cost'),
+                ]) ?: '', 0, 480),
+                'created_at' => now(),
+            ]);
+        } catch (\Throwable) {
+        }
+
+        return response('OK', 200)->header('Content-Type', 'text/plain; charset=UTF-8');
     }
 }

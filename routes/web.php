@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Route;
 Route::post('/ussd', [UssdCallbackController::class, 'handle'])->name('ussd.callback');
 Route::post('/ussd/events', [UssdCallbackController::class, 'events'])->name('ussd.events');
 Route::post('/ussd_callback', [UssdCallbackController::class, 'handle'])->name('ussd.callback.legacy');
+Route::post('/sms/delivery-reports', [WebhookController::class, 'smsDelivery'])->name('sms.delivery.webhook');
 Route::post('/billing/webhook', [WebhookController::class, 'paystack'])->name('paystack.webhook');
 Route::post('/billing/webhook/rexpay', [WebhookController::class, 'rexpay'])->name('rexpay.webhook');
 

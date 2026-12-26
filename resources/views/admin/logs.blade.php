@@ -99,18 +99,34 @@
     </div>
 
     <!-- Gateway Callback & Events Diagnostic Strip -->
-    <div class="mb-6 rounded-2xl border border-primary/25 bg-primary/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div class="flex flex-wrap items-center gap-3">
-            <span class="font-semibold text-primary"><i class="las la-plug"></i> Africa's Talking Endpoints:</span>
-            <span>Callback: <code class="font-mono font-semibold text-n200 dark:text-white">{{ url('/ussd') }}</code></span>
-            <span>Events URL: <code class="font-mono font-semibold text-n200 dark:text-white">{{ url('/ussd/events') }}</code></span>
+    <div class="mb-6 rounded-2xl border border-primary/25 bg-primary/5 px-4 py-3 space-y-2 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-3">
+                <span class="font-semibold text-primary"><i class="las la-plug"></i> Africa's Talking Endpoints:</span>
+                <span>USSD Callback: <code class="font-mono font-semibold text-n200 dark:text-white">{{ url('/ussd') }}</code></span>
+                <span>USSD Events: <code class="font-mono font-semibold text-n200 dark:text-white">{{ url('/ussd/events') }}</code></span>
+                <span>SMS DLR: <code class="font-mono font-semibold text-n200 dark:text-white">{{ url('/sms/delivery-reports') }}</code></span>
+            </div>
+            <div class="flex items-center gap-2">
+                @if (! empty($atLive))
+                    <span class="rounded-full bg-[#10B981]/15 px-3 py-1 font-semibold text-[#10B981]">
+                        SMS Live &bull; Tx: {{ $atTxSender ?? 'QFOURI' }} &bull; Promo: {{ $atPromoSender ?? 'QFOURIPROMO' }}
+                    </span>
+                @else
+                    <span class="rounded-full bg-[#F59E0B]/15 px-3 py-1 font-semibold text-[#B45309] dark:text-[#FBBF24]">
+                        SMS Dry-Run Active (AT_DRY_RUN=true or missing AT keys)
+                    </span>
+                @endif
+                <a href="{{ route('admin.logs', ['tab' => 'reconcile']) }}" class="btn-secondary py-1 px-3 text-xs">
+                    <i class="las la-balance-scale"></i> Verify Against AT CSV
+                </a>
+            </div>
         </div>
-        <div class="flex items-center gap-2">
-            <span class="text-n100">Missing sessions or ₦0.00 rows?</span>
-            <a href="{{ route('admin.logs', ['tab' => 'reconcile']) }}" class="btn-secondary py-1 px-3 text-xs">
-                <i class="las la-balance-scale"></i> Verify Against AT CSV
-            </a>
-        </div>
+        @if (empty($atLive))
+            <p class="text-[11px] text-[#B45309] dark:text-[#FBBF24]">
+                Outbound SMS/Airtime requests are currently simulated locally and will not reach Africa's Talking until <code>AT_USERNAME</code>, <code>AT_API_KEY</code>, and <code>AT_DRY_RUN=false</code> are configured in <code>.env</code> (Senders configured: <strong>{{ $atTxSender ?? 'QFOURI' }}</strong> / <strong>{{ $atPromoSender ?? 'QFOURIPROMO' }}</strong>).
+            </p>
+        @endif
     </div>
 
     <div class="box border border-n30">

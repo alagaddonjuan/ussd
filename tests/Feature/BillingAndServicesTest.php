@@ -8,6 +8,7 @@ use App\Models\ApiKey;
 use App\Models\Client;
 use App\Models\PricingTier;
 use App\Models\ServicePrice;
+use App\Models\SmsLog;
 use App\Models\Transaction;
 use App\Models\UssdMenu;
 use App\Models\WebhookLog;
@@ -631,5 +632,150 @@ class BillingAndServicesTest extends TestCase
 
         $this->assertSame('success', $failedTx->fresh()->status);
         $this->assertEquals(1500, $client->fresh()->token_balance);
+    }
+
+    public function test_live_at_sms_dispatch_normalization_rejection_refund_and_delivery_report_webhook(): void
+    {
+        config([
+            'services.africastalking.username' => 'q4test',
+            'services.africastalking.api_key' => 'at_test_key_123',
+            'services.africastalking.sender_id' => 'QFOURI',
+            'services.africastalking.promo_sender_id' => 'QFOURIPROMO',
+            'services.africastalking.base_url' => 'https://api.africastalking.com',
+            'services.africastalking.dry_run' => false,
+        ]);
+
+        $tier = PricingTier::create(['tier_name' => 'SMS Pro']);
+        ServicePrice::create(['pricing_tier_id' => $tier->id, 'service_name' => 'SMS', 'price' => 8.00]);
+
+        $client = Client::create([
+            'name' => 'SMS Live Co',
+            'email' => 'smslive@q4iltd.com',
+            'password' => Hash::make('Password123!'),
+            'token_balance' => 100.00,
+            'status' => 'active',
+            'pricing_tier_id' => $tier->id,
+        ]);
+
+        ApiKey::create([
+            'client_id' => $client->id,
+            'key_name' => 'SMS Live Key',
+            'api_key' => 'q4_sms_live_key',
+        ]);
+
+        $capturedRequests = [];
+        $mode = 'tx_ok';
+
+        Http::fake(function ($request) use (&$capturedRequests, &$mode) {
+            $capturedRequests[] = $request->data();
+
+            if ($mode === 'reject_402') {
+                return Http::response([
+                    'SMSMessageData' => [
+                        'Message' => 'Sent to 0/1 Total Cost: 0',
+                        'Recipients' => [
+                            [
+                                'statusCode' => 402,
+                                'number' => '+2348034815618',
+                                'status' => 'InvalidSenderId',
+                                'cost' => '0',
+                                'messageId' => 'None',
+                            ],
+                        ],
+                    ],
+                ], 201);
+            }
+
+            $msgId = $mode === 'promo_ok' ? 'ATXid_promo_2002' : 'ATXid_tx_1001';
+
+            return Http::response([
+                'SMSMessageData' => [
+                    'Message' => 'Sent to 1/1 Total Cost: NGN 5.0000',
+                    'Recipients' => [
+                        [
+                            'statusCode' => 101,
+                            'number' => $request['to'],
+                            'status' => 'Sent',
+                            'cost' => 'NGN 5.0000',
+                            'messageId' => $msgId,
+                        ],
+                    ],
+                ],
+            ], 201);
+        });
+
+        // 1. Web Transactional SMS to local Nigerian format 09157362494 -> normalized +2349157362494 with QFOURI
+        $this->actingAs($client)->post('/services/sms', [
+            'sms_type' => 'transactional',
+            'to' => '09157362494',
+            'message' => 'Your Q4I OTP code is 841920.',
+        ])->assertSessionHas('status');
+
+        $this->assertEquals(92.00, $client->fresh()->token_balance);
+        $this->assertSame('QFOURI', $capturedRequests[0]['from']);
+        $this->assertSame('+2349157362494', $capturedRequests[0]['to']);
+
+        $txLog = SmsLog::query()->where('message_id', 'ATXid_tx_1001')->firstOrFail();
+        $this->assertSame('Sent', $txLog->status);
+        $this->assertSame('transactional', $txLog->sms_type);
+        $this->assertEquals(5.00, $txLog->upstream_cost);
+
+        // 2. Delivery Reports webhook transitions Sent -> Success + logs carrier & webhook
+        $this->post('/sms/delivery-reports', [
+            'id' => 'ATXid_tx_1001',
+            'status' => 'Success',
+            'phoneNumber' => '+2349157362494',
+            'networkCode' => '62130',
+        ])->assertOk();
+
+        $txLog->refresh();
+        $this->assertSame('Success', $txLog->status);
+        $this->assertSame('MTN Nigeria', $txLog->network_code);
+        $this->assertNotNull($txLog->delivered_at);
+        $this->assertDatabaseHas('webhook_logs', [
+            'provider' => 'sms_gateway',
+            'outcome' => 'Success',
+        ]);
+
+        // 3. API Promotional SMS -> QFOURIPROMO default promotional sender
+        $mode = 'promo_ok';
+        $this->postJson('/api/v1/sms/send', [
+            'to' => '2348034815618',
+            'sms_type' => 'promotional',
+            'message' => 'Q4I Social Commerce is live!',
+        ], ['X-API-Key' => 'q4_sms_live_key'])
+            ->assertOk()
+            ->assertJson([
+                'ok' => true,
+                'sender_id' => 'QFOURIPROMO',
+                'sms_type' => 'promotional',
+                'sent' => 1,
+            ]);
+
+        $this->assertEquals(84.00, $client->fresh()->token_balance);
+        $this->assertSame('QFOURIPROMO', $capturedRequests[1]['from']);
+        $this->assertSame('+2348034815618', $capturedRequests[1]['to']);
+
+        // 4. AT HTTP 201 with statusCode 402 InvalidSenderId refunds wallet cleanly and records failure reason
+        $mode = 'reject_402';
+        $this->postJson('/api/v1/sms/send', [
+            'to' => '08034815618',
+            'sender_id' => 'BAD_SENDER',
+            'message' => 'Should be rejected and refunded',
+        ], ['X-API-Key' => 'q4_sms_live_key'])
+            ->assertStatus(502)
+            ->assertJson([
+                'ok' => false,
+                'sent' => 0,
+                'failed' => 1,
+            ]);
+
+        $this->assertEquals(84.00, $client->fresh()->token_balance);
+        $this->assertDatabaseHas('sms_logs', [
+            'client_id' => $client->id,
+            'sender_id' => 'BAD_SENDER',
+            'status' => 'InvalidSenderId',
+            'cost' => 0,
+        ]);
     }
 }

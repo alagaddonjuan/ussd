@@ -17,11 +17,14 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ServiceController extends Controller
 {
-    public function index(Request $request): View
+    public function index(Request $request, AfricasTalkingService $at): View
     {
         $client = $request->user()->workspaceOwner();
         $smsRate = $client->getServicePrice('SMS', 3.50);
         $airtimeRate = $client->getServicePrice('AIRTIME', 1.00);
+        $atLive = $at->isLiveConfigured();
+        $transactionalSender = $at->resolveSenderId('transactional', $client->sender_id);
+        $promotionalSender = $at->resolveSenderId('promotional');
 
         $smsLogs = SmsLog::query()
             ->where('client_id', $client->id)
@@ -39,6 +42,9 @@ class ServiceController extends Controller
             'client',
             'smsRate',
             'airtimeRate',
+            'atLive',
+            'transactionalSender',
+            'promotionalSender',
             'smsLogs',
             'airtimeLogs'
         ));
@@ -49,6 +55,7 @@ class ServiceController extends Controller
         $data = $request->validate([
             'to' => ['nullable', 'string', 'max:5000'],
             'recipients_csv' => ['nullable', 'file', 'mimes:csv,txt', 'max:2048'],
+            'sms_type' => ['nullable', 'in:transactional,promotional'],
             'message' => ['required', 'string', 'max:1600'],
         ]);
 
@@ -60,10 +67,15 @@ class ServiceController extends Controller
 
         $recipients = $this->parseRecipients($rawTo);
         if (empty($recipients)) {
-            return back()->withInput()->withErrors(['to' => 'Provide at least one recipient phone number or upload a CSV/TXT file.']);
+            return back()->withInput()->withErrors(['to' => 'Provide at least one valid Nigerian or international phone number (e.g. +2348012345678 or 08012345678), or upload a CSV/TXT file.']);
         }
 
         $client = $request->user()->workspaceOwner();
+        $smsType = (string) ($data['sms_type'] ?? 'transactional');
+        $resolvedSender = $at->resolveSenderId(
+            $smsType,
+            $smsType === 'transactional' ? ($client->sender_id ?: null) : null
+        );
         $rate = $client->getServicePrice('SMS', 3.50);
         $pages = max(1, (int) ceil(mb_strlen($data['message']) / 160));
         $unitCost = round($pages * $rate, 2);
@@ -92,7 +104,8 @@ class ServiceController extends Controller
         $lastStatus = 'Dispatched';
 
         foreach ($recipients as $recipient) {
-            $result = $at->sendSms($recipient, $data['message'], $client->sender_id);
+            $result = $at->sendSms($recipient, $data['message'], $resolvedSender, $smsType);
+            $effectiveSender = $result['sender_id'] ?? $resolvedSender;
 
             if (! $result['ok']) {
                 $failed++;
@@ -101,11 +114,15 @@ class ServiceController extends Controller
 
                 SmsLog::create([
                     'client_id' => $client->id,
-                    'sender_id' => $client->sender_id ?: 'System',
-                    'phone_number' => $recipient,
+                    'sender_id' => $effectiveSender,
+                    'sms_type' => $smsType,
+                    'phone_number' => $result['to'] ?? $recipient,
                     'message' => $data['message'],
+                    'message_id' => $result['message_id'] ?? null,
                     'cost' => 0,
-                    'status' => 'Failed',
+                    'upstream_cost' => (float) ($result['upstream_cost'] ?? 0),
+                    'status' => $result['status'] ?: 'Failed',
+                    'failure_reason' => $result['failure_reason'] ?? $result['message'],
                     'created_at' => now(),
                 ]);
 
@@ -116,10 +133,13 @@ class ServiceController extends Controller
             $lastStatus = $result['status'];
             SmsLog::create([
                 'client_id' => $client->id,
-                'sender_id' => $client->sender_id ?: 'System',
-                'phone_number' => $recipient,
+                'sender_id' => $effectiveSender,
+                'sms_type' => $smsType,
+                'phone_number' => $result['to'] ?? $recipient,
                 'message' => $data['message'],
+                'message_id' => $result['message_id'] ?? null,
                 'cost' => $unitCost,
+                'upstream_cost' => (float) ($result['upstream_cost'] ?? 0),
                 'status' => $result['status'],
                 'created_at' => now(),
             ]);
@@ -136,14 +156,14 @@ class ServiceController extends Controller
 
         $actualCost = round($sent * $unitCost, 2);
         $summary = count($recipients) === 1
-            ? "SMS dispatched ({$lastStatus}). Cost: ₦{$actualCost}."
-            : "Bulk SMS finished: {$sent} sent, {$failed} failed. Total Cost: ₦{$actualCost}.";
+            ? "SMS dispatched via {$resolvedSender} ({$lastStatus}). Cost: ₦{$actualCost}."
+            : "Bulk SMS finished via {$resolvedSender}: {$sent} sent, {$failed} failed. Total Cost: ₦{$actualCost}.";
 
         return back()->with('status', $summary);
     }
 
     /**
-     * Extract unique phone numbers from comma/newline-separated input or uploaded CSV content.
+     * Extract unique phone numbers (normalized to E.164) from comma/newline input or CSV upload.
      *
      * @return array<int, string>
      */
@@ -156,8 +176,9 @@ class ServiceController extends Controller
             if ($clean === '' || strcasecmp($clean, 'phone') === 0 || strcasecmp($clean, 'phone_number') === 0 || strcasecmp($clean, 'msisdn') === 0) {
                 continue;
             }
-            if (preg_match('/^\+?[0-9]{7,18}$/', $clean)) {
-                $numbers[] = $clean;
+            $normalized = AfricasTalkingService::normalizePhone($clean);
+            if ($normalized !== null) {
+                $numbers[] = $normalized;
             }
         }
 
@@ -223,9 +244,9 @@ class ServiceController extends Controller
             ->where('client_id', $request->user()->workspaceOwner()->id)
             ->orderByDesc('id')
             ->limit(5000)
-            ->get(['id', 'sender_id', 'phone_number', 'message', 'cost', 'status', 'created_at']);
+            ->get(['id', 'sender_id', 'sms_type', 'phone_number', 'message', 'message_id', 'cost', 'status', 'failure_reason', 'created_at']);
 
-        return $this->streamCsv('sms_logs', ['ID', 'Sender ID', 'Phone', 'Message', 'Cost', 'Status', 'Created At'], $rows);
+        return $this->streamCsv('sms_logs', ['ID', 'Sender ID', 'Type', 'Phone', 'Message', 'Gateway ID', 'Cost', 'Status', 'Failure Reason', 'Created At'], $rows);
     }
 
     public function exportAirtime(Request $request): StreamedResponse

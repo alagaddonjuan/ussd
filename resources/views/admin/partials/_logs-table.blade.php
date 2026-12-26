@@ -1,18 +1,55 @@
 @if ($tab === 'sms')
     <table class="w-full whitespace-nowrap text-sm">
-        <thead><tr class="bg-secondary/5"><th class="px-4 py-3 text-start">Client</th><th class="px-4 py-3 text-start">Phone</th><th class="px-4 py-3 text-start">Message</th><th class="px-4 py-3 text-start">Cost</th><th class="px-4 py-3 text-start">Status</th><th class="px-4 py-3 text-start">Time</th></tr></thead>
+        <thead>
+            <tr class="bg-secondary/5">
+                <th class="px-4 py-3 text-start">Client</th>
+                <th class="px-4 py-3 text-start">From / Type</th>
+                <th class="px-4 py-3 text-start">Phone</th>
+                <th class="px-4 py-3 text-start">Message</th>
+                <th class="px-4 py-3 text-start">AT Message ID</th>
+                <th class="px-4 py-3 text-start">Ours / AT Cost</th>
+                <th class="px-4 py-3 text-start">Status</th>
+                <th class="px-4 py-3 text-start">Time</th>
+            </tr>
+        </thead>
         <tbody>
             @forelse ($smsLogs as $log)
+                @php
+                    $st = strtolower((string) $log->status);
+                    $badge = match (true) {
+                        in_array($st, ['success', 'sent'], true) => 'bg-[#10B981]/15 text-[#10B981]',
+                        in_array($st, ['queued', 'processed', 'buffered', 'simulated'], true) => 'bg-primary/10 text-primary',
+                        default => 'bg-error/15 text-error',
+                    };
+                @endphp
                 <tr class="even:bg-secondary/5">
                     <td class="px-4 py-2.5 font-medium">{{ $log->client?->name ?? 'N/A' }}</td>
-                    <td class="px-4 py-2.5">{{ $log->phone_number }}</td>
-                    <td class="px-4 py-2.5">{{ \Illuminate\Support\Str::limit($log->message, 40) }}</td>
-                    <td class="px-4 py-2.5">₦{{ number_format((float) $log->cost, 2) }}</td>
-                    <td class="px-4 py-2.5">{{ $log->status }}</td>
+                    <td class="px-4 py-2.5">
+                        <div class="font-semibold text-xs text-primary">{{ $log->sender_id ?: 'QFOURI' }}</div>
+                        <div class="text-[11px] text-n100 uppercase">{{ $log->sms_type ?: 'transactional' }}</div>
+                    </td>
+                    <td class="px-4 py-2.5">
+                        <div>{{ $log->phone_number }}</div>
+                        @if ($log->network_code)
+                            <div class="text-[11px] text-n100">{{ $log->network_code }}</div>
+                        @endif
+                    </td>
+                    <td class="px-4 py-2.5" title="{{ $log->message }}">{{ \Illuminate\Support\Str::limit($log->message, 36) }}</td>
+                    <td class="px-4 py-2.5 font-mono text-xs text-n100">{{ $log->message_id ?: '—' }}</td>
+                    <td class="px-4 py-2.5">
+                        <div class="font-semibold">₦{{ number_format((float) $log->cost, 2) }}</div>
+                        <div class="text-[11px] text-n100">AT: ₦{{ number_format((float) ($log->upstream_cost ?? 0), 2) }}</div>
+                    </td>
+                    <td class="px-4 py-2.5">
+                        <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold {{ $badge }}">{{ $log->status }}</span>
+                        @if ($log->failure_reason)
+                            <div class="text-[11px] text-error max-w-[180px] truncate mt-0.5" title="{{ $log->failure_reason }}">{{ $log->failure_reason }}</div>
+                        @endif
+                    </td>
                     <td class="px-4 py-2.5 text-xs text-n100">{{ optional($log->created_at)->format('Y-m-d H:i') }}</td>
                 </tr>
             @empty
-                <tr><td colspan="6" class="px-4 py-6 text-center text-n100">No SMS logs.</td></tr>
+                <tr><td colspan="8" class="px-4 py-6 text-center text-n100">No SMS logs.</td></tr>
             @endforelse
         </tbody>
     </table>

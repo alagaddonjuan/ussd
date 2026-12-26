@@ -125,11 +125,11 @@ curl -X POST {{ url('/ussd') }} \
   -H "Content-Type: application/x-www-form-urlencoded" \
   -d "sessionId=SESSION_001&amp;serviceCode={{ $client->ussd_code ?: '*384*23#' }}&amp;phoneNumber=+2348000000000&amp;text="
 
-# 2. Programmatic Bulk SMS API
+# 2. Programmatic Bulk SMS API (sms_type: transactional=QFOURI, promotional=QFOURIPROMO)
 curl -X POST {{ url('/api/v1/sms/send') }} \
   -H "X-API-Key: {{ $apiKeys->first()?->api_key ?? 'YOUR_API_KEY' }}" \
   -H "Content-Type: application/json" \
-  -d '{"to":"+2348012345678","message":"Your Q4 OTP is 492018"}'
+  -d '{"to":"+2348012345678","sms_type":"transactional","message":"Your Q4 OTP is 492018"}'
 
 # 3. Programmatic Airtime API
 curl -X POST {{ url('/api/v1/airtime/vend') }} \

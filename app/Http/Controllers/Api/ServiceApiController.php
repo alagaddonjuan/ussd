@@ -33,6 +33,7 @@ class ServiceApiController extends Controller
             'to' => ['required'],
             'message' => ['required', 'string', 'max:1600'],
             'sender_id' => ['nullable', 'string', 'max:20'],
+            'sms_type' => ['nullable', 'in:transactional,promotional'],
         ]);
 
         $recipients = $this->normalizeRecipients($data['to']);
@@ -40,11 +41,16 @@ class ServiceApiController extends Controller
             return response()->json(['ok' => false, 'message' => 'No valid recipient numbers supplied.'], 422);
         }
 
+        $smsType = (string) ($data['sms_type'] ?? 'transactional');
+        $resolvedSender = $at->resolveSenderId(
+            $smsType,
+            trim((string) ($data['sender_id'] ?? ($smsType === 'transactional' ? ($client->sender_id ?? '') : '')))
+        );
+
         $rate = $client->getServicePrice('SMS', 3.50);
         $pages = max(1, (int) ceil(mb_strlen($data['message']) / 160));
         $unitCost = round($pages * $rate, 2);
         $totalCost = round($unitCost * count($recipients), 2);
-        $senderId = trim((string) ($data['sender_id'] ?? $client->sender_id ?? ''));
 
         $charged = DB::transaction(function () use ($client, $totalCost): bool {
             $locked = Client::query()->whereKey($client->id)->lockForUpdate()->first();
@@ -62,20 +68,32 @@ class ServiceApiController extends Controller
 
         $succeeded = 0;
         $failed = 0;
+        $results = [];
         foreach ($recipients as $phone) {
-            $result = $at->sendSms($phone, $data['message'], $senderId ?: null);
+            $result = $at->sendSms($phone, $data['message'], $resolvedSender, $smsType);
+            $effectiveSender = $result['sender_id'] ?? $resolvedSender;
+
             if (! $result['ok']) {
                 $failed++;
                 Client::query()->whereKey($client->id)->increment('token_balance', $unitCost);
                 SmsLog::create([
                     'client_id' => $client->id,
-                    'sender_id' => $senderId ?: 'System',
-                    'phone_number' => $phone,
+                    'sender_id' => $effectiveSender,
+                    'sms_type' => $smsType,
+                    'phone_number' => $result['to'] ?? $phone,
                     'message' => $data['message'],
+                    'message_id' => $result['message_id'] ?? null,
                     'cost' => 0,
-                    'status' => 'Failed',
+                    'upstream_cost' => (float) ($result['upstream_cost'] ?? 0),
+                    'status' => $result['status'] ?: 'Failed',
+                    'failure_reason' => $result['failure_reason'] ?? $result['message'],
                     'created_at' => now(),
                 ]);
+                $results[] = [
+                    'to' => $result['to'] ?? $phone,
+                    'status' => $result['status'] ?: 'Failed',
+                    'error' => $result['failure_reason'] ?? $result['message'],
+                ];
 
                 continue;
             }
@@ -83,13 +101,21 @@ class ServiceApiController extends Controller
             $succeeded++;
             SmsLog::create([
                 'client_id' => $client->id,
-                'sender_id' => $senderId ?: 'System',
-                'phone_number' => $phone,
+                'sender_id' => $effectiveSender,
+                'sms_type' => $smsType,
+                'phone_number' => $result['to'] ?? $phone,
                 'message' => $data['message'],
+                'message_id' => $result['message_id'] ?? null,
                 'cost' => $unitCost,
+                'upstream_cost' => (float) ($result['upstream_cost'] ?? 0),
                 'status' => $result['status'],
                 'created_at' => now(),
             ]);
+            $results[] = [
+                'to' => $result['to'] ?? $phone,
+                'status' => $result['status'],
+                'message_id' => $result['message_id'] ?? null,
+            ];
         }
 
         $client->refresh();
@@ -97,10 +123,13 @@ class ServiceApiController extends Controller
 
         return response()->json([
             'ok' => $succeeded > 0,
+            'sender_id' => $resolvedSender,
+            'sms_type' => $smsType,
             'sent' => $succeeded,
             'failed' => $failed,
             'total_cost' => round($succeeded * $unitCost, 2),
             'balance' => (float) $client->token_balance,
+            'results' => $results,
         ], $succeeded > 0 ? 200 : 502);
     }
 
@@ -258,7 +287,14 @@ class ServiceApiController extends Controller
     protected function normalizeRecipients(mixed $rawTo): array
     {
         $items = is_array($rawTo) ? $rawTo : preg_split('/[\s,;]+/', (string) $rawTo, -1, PREG_SPLIT_NO_EMPTY);
+        $numbers = [];
+        foreach ($items ?: [] as $value) {
+            $normalized = AfricasTalkingService::normalizePhone((string) $value);
+            if ($normalized !== null) {
+                $numbers[] = $normalized;
+            }
+        }
 
-        return array_values(array_unique(array_filter(array_map(fn ($v) => trim((string) $v), $items ?: []))));
+        return array_values(array_unique($numbers));
     }
 }

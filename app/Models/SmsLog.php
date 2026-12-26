@@ -14,16 +14,25 @@ class SmsLog extends Model
     protected $fillable = [
         'client_id',
         'sender_id',
+        'sms_type',
         'phone_number',
         'message',
+        'message_id',
         'cost',
+        'upstream_cost',
+        'network_code',
         'status',
+        'failure_reason',
+        'delivered_at',
+        'created_at',
     ];
 
     protected function casts(): array
     {
         return [
             'cost' => 'float',
+            'upstream_cost' => 'float',
+            'delivered_at' => 'datetime',
             'created_at' => 'datetime',
         ];
     }
