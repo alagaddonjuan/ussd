@@ -5,12 +5,15 @@ namespace App\Http\Controllers\Client;
 use App\Http\Controllers\Controller;
 use App\Models\AirtimeLog;
 use App\Models\Client;
+use App\Models\ScheduledSms;
 use App\Models\SmsLog;
 use App\Models\UssdLog;
 use App\Services\AfricasTalkingService;
 use App\Services\LowBalanceNotifier;
+use App\Services\SmsDispatchService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -32,6 +35,12 @@ class ServiceController extends Controller
             ->limit(25)
             ->get();
 
+        $scheduledSms = ScheduledSms::query()
+            ->where('client_id', $client->id)
+            ->orderByDesc('id')
+            ->limit(25)
+            ->get();
+
         $airtimeLogs = AirtimeLog::query()
             ->where('client_id', $client->id)
             ->orderByDesc('id')
@@ -46,16 +55,20 @@ class ServiceController extends Controller
             'transactionalSender',
             'promotionalSender',
             'smsLogs',
+            'scheduledSms',
             'airtimeLogs'
         ));
     }
 
-    public function sendSms(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): RedirectResponse
+    public function sendSms(Request $request, AfricasTalkingService $at, SmsDispatchService $dispatcher): RedirectResponse
     {
         $data = $request->validate([
             'to' => ['nullable', 'string', 'max:5000'],
             'recipients_csv' => ['nullable', 'file', 'mimes:csv,txt', 'max:2048'],
             'sms_type' => ['nullable', 'in:transactional,promotional'],
+            'send_mode' => ['nullable', 'in:now,scheduled'],
+            'scheduled_at' => ['nullable', 'required_if:send_mode,scheduled', 'date'],
+            'timezone' => ['nullable', 'timezone'],
             'message' => ['required', 'string', 'max:1600'],
         ]);
 
@@ -65,7 +78,7 @@ class ServiceController extends Controller
             $rawTo .= ($rawTo !== '' ? ',' : '').$csvContent;
         }
 
-        $recipients = $this->parseRecipients($rawTo);
+        $recipients = $dispatcher->parseRecipients($rawTo);
         if (empty($recipients)) {
             return back()->withInput()->withErrors(['to' => 'Provide at least one valid Nigerian or international phone number (e.g. +2348012345678 or 08012345678), or upload a CSV/TXT file.']);
         }
@@ -76,113 +89,69 @@ class ServiceController extends Controller
             $smsType,
             $smsType === 'transactional' ? ($client->sender_id ?: null) : null
         );
-        $rate = $client->getServicePrice('SMS', 3.50);
-        $pages = max(1, (int) ceil(mb_strlen($data['message']) / 160));
-        $unitCost = round($pages * $rate, 2);
-        $totalCost = round($unitCost * count($recipients), 2);
 
-        $charged = DB::transaction(function () use ($client, $totalCost): bool {
-            $locked = Client::query()->whereKey($client->id)->lockForUpdate()->first();
-            if (! $locked || (float) $locked->token_balance < $totalCost) {
-                return false;
+        $sendMode = (string) ($data['send_mode'] ?? 'now');
+        if ($sendMode === 'scheduled') {
+            $timezone = (string) ($data['timezone'] ?: 'Africa/Lagos');
+            $scheduledUtc = Carbon::parse((string) $data['scheduled_at'], $timezone)->setTimezone('UTC');
+            if ($scheduledUtc->lt(now()->subMinutes(2))) {
+                return back()->withInput()->withErrors(['scheduled_at' => 'Scheduled date and time must be in the future.']);
+            }
+            if ($scheduledUtc->lt(now())) {
+                $scheduledUtc = now();
             }
 
-            $locked->decrement('token_balance', $totalCost);
+            $scheduled = $dispatcher->scheduleBatch(
+                $client,
+                $recipients,
+                $data['message'],
+                $resolvedSender,
+                $smsType,
+                $scheduledUtc,
+                $timezone,
+                $request->user()->id
+            );
 
-            return true;
-        });
-
-        if (! $charged) {
-            return back()
-                ->withInput()
-                ->withErrors(['sms' => "Insufficient token balance. Required: ₦{$totalCost} for ".count($recipients).' recipient(s).']);
-        }
-
-        $sent = 0;
-        $failed = 0;
-        $lastError = null;
-        $lastStatus = 'Dispatched';
-
-        foreach ($recipients as $recipient) {
-            $result = $at->sendSms($recipient, $data['message'], $resolvedSender, $smsType);
-            $effectiveSender = $result['sender_id'] ?? $resolvedSender;
-
-            if (! $result['ok']) {
-                $failed++;
-                $lastError = $result['message'];
-                Client::query()->whereKey($client->id)->increment('token_balance', $unitCost);
-
-                SmsLog::create([
-                    'client_id' => $client->id,
-                    'sender_id' => $effectiveSender,
-                    'sms_type' => $smsType,
-                    'phone_number' => $result['to'] ?? $recipient,
-                    'message' => $data['message'],
-                    'message_id' => $result['message_id'] ?? null,
-                    'cost' => 0,
-                    'upstream_cost' => (float) ($result['upstream_cost'] ?? 0),
-                    'status' => $result['status'] ?: 'Failed',
-                    'failure_reason' => $result['failure_reason'] ?? $result['message'],
-                    'created_at' => now(),
-                ]);
-
-                continue;
+            if (! $scheduled['ok']) {
+                return back()->withInput()->withErrors(['sms' => $scheduled['error'] ?? 'Could not schedule SMS.']);
             }
 
-            $sent++;
-            $lastStatus = $result['status'];
-            SmsLog::create([
-                'client_id' => $client->id,
-                'sender_id' => $effectiveSender,
-                'sms_type' => $smsType,
-                'phone_number' => $result['to'] ?? $recipient,
-                'message' => $data['message'],
-                'message_id' => $result['message_id'] ?? null,
-                'cost' => $unitCost,
-                'upstream_cost' => (float) ($result['upstream_cost'] ?? 0),
-                'status' => $result['status'],
-                'created_at' => now(),
-            ]);
+            $displayTime = $scheduledUtc->copy()->setTimezone($timezone)->format('M d, Y g:i A');
+
+            return back()->with('status', 'SMS scheduled via '.$resolvedSender.' for '.count($recipients)." recipient(s) on {$displayTime} ({$timezone}). Reserved cost: ₦".number_format($scheduled['required_cost'], 2).'.');
         }
 
-        $client->refresh();
-        $notifier->checkAndNotify($client);
+        $outcome = $dispatcher->sendBatch($client, $recipients, $data['message'], $resolvedSender, $smsType);
+        if (! empty($outcome['insufficient_balance'])) {
+            return back()->withInput()->withErrors(['sms' => $outcome['last_error']]);
+        }
 
-        if ($sent === 0) {
+        if ((int) $outcome['sent'] === 0) {
             return back()
                 ->withInput()
-                ->withErrors(['sms' => $lastError ?: 'SMS dispatch failed for all recipients.']);
+                ->withErrors(['sms' => $outcome['last_error'] ?: 'SMS dispatch failed for all recipients.']);
         }
 
-        $actualCost = round($sent * $unitCost, 2);
         $summary = count($recipients) === 1
-            ? "SMS dispatched via {$resolvedSender} ({$lastStatus}). Cost: ₦{$actualCost}."
-            : "Bulk SMS finished via {$resolvedSender}: {$sent} sent, {$failed} failed. Total Cost: ₦{$actualCost}.";
+            ? "SMS dispatched via {$resolvedSender} ({$outcome['last_status']}). Cost: ₦{$outcome['total_cost']}."
+            : "Bulk SMS finished via {$resolvedSender}: {$outcome['sent']} sent, {$outcome['failed']} failed. Total Cost: ₦{$outcome['total_cost']}.";
 
         return back()->with('status', $summary);
     }
 
-    /**
-     * Extract unique phone numbers (normalized to E.164) from comma/newline input or CSV upload.
-     *
-     * @return array<int, string>
-     */
-    protected function parseRecipients(string $raw): array
+    public function cancelScheduledSms(Request $request, ScheduledSms $scheduledSms, SmsDispatchService $dispatcher): RedirectResponse
     {
-        $tokens = preg_split('/[\r\n,;]+/', $raw, -1, PREG_SPLIT_NO_EMPTY) ?: [];
-        $numbers = [];
-        foreach ($tokens as $token) {
-            $clean = trim($token, " \t\"'");
-            if ($clean === '' || strcasecmp($clean, 'phone') === 0 || strcasecmp($clean, 'phone_number') === 0 || strcasecmp($clean, 'msisdn') === 0) {
-                continue;
-            }
-            $normalized = AfricasTalkingService::normalizePhone($clean);
-            if ($normalized !== null) {
-                $numbers[] = $normalized;
-            }
+        $owner = $request->user()->workspaceOwner();
+        if (! $request->user()->isAdmin() && (int) $scheduledSms->client_id !== (int) $owner->id) {
+            abort(403, 'You do not have permission to cancel this scheduled SMS.');
         }
 
-        return array_values(array_unique($numbers));
+        $result = $dispatcher->cancelCampaign($scheduledSms);
+        if (! $result['ok']) {
+            return back()->withErrors(['sms' => $result['message']]);
+        }
+
+        return back()->with('status', $result['message']);
     }
 
     public function sendAirtime(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): RedirectResponse

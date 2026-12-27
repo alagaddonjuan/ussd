@@ -62,9 +62,53 @@
                         class="w-full rounded-2xl border border-n30 bg-primary/5 px-4 py-3 text-sm"
                         placeholder="Enter your SMS content...">{{ old('message') }}</textarea>
                 </div>
-                <button type="submit" class="btn-primary">
+
+                @php
+                    $isScheduledMode = old('send_mode', 'now') === 'scheduled';
+                    $defaultScheduleLagos = now()->setTimezone('Africa/Lagos')->addMinutes(30)->format('Y-m-d\TH:i');
+                    $minLagosTime = now()->setTimezone('Africa/Lagos')->format('Y-m-d\TH:i');
+                @endphp
+                <div class="rounded-2xl border border-n30 bg-primary/5 p-3.5 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-xs font-semibold uppercase tracking-wider text-n200">Delivery Timing</span>
+                        <div class="flex items-center gap-3 text-xs font-medium">
+                            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input type="radio" name="send_mode" value="now" @checked(! $isScheduledMode) />
+                                <span>Send Immediately</span>
+                            </label>
+                            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input type="radio" name="send_mode" value="scheduled" @checked($isScheduledMode) />
+                                <span>Schedule for Later</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div id="sms-schedule-fields" class="{{ $isScheduledMode ? '' : 'hidden' }} grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div>
+                            <label for="scheduled_at" class="block text-xs font-medium mb-1">Send Date &amp; Time</label>
+                            <input type="datetime-local" name="scheduled_at" id="scheduled_at"
+                                min="{{ $minLagosTime }}"
+                                value="{{ old('scheduled_at', $defaultScheduleLagos) }}"
+                                class="w-full rounded-2xl border border-n30 bg-n0 px-3 py-2 text-xs" />
+                        </div>
+                        <div>
+                            <label for="timezone" class="block text-xs font-medium mb-1">Timezone</label>
+                            <select name="timezone" id="timezone" class="w-full rounded-2xl border border-n30 bg-n0 px-3 py-2 text-xs">
+                                <option value="Africa/Lagos" @selected(old('timezone', 'Africa/Lagos') === 'Africa/Lagos')>Africa/Lagos (WAT, UTC+1)</option>
+                                <option value="UTC" @selected(old('timezone') === 'UTC')>UTC</option>
+                                <option value="Europe/London" @selected(old('timezone') === 'Europe/London')>Europe/London</option>
+                                <option value="America/New_York" @selected(old('timezone') === 'America/New_York')>America/New_York</option>
+                            </select>
+                        </div>
+                        <p class="sm:col-span-2 text-[11px] text-n100">
+                            Wallet amount is reserved when scheduled and automatically refunded in full if cancelled before send time.
+                        </p>
+                    </div>
+                </div>
+
+                <button type="submit" id="sms-submit-btn" class="btn-primary">
                     <i class="las la-paper-plane"></i>
-                    <span>Send SMS</span>
+                    <span id="sms-submit-label">{{ $isScheduledMode ? 'Schedule SMS' : 'Send SMS Now' }}</span>
                 </button>
             </form>
         </div>
@@ -103,6 +147,81 @@
             </form>
         </div>
     </div>
+
+    @if (isset($scheduledSms) && $scheduledSms->isNotEmpty())
+        <div class="box border border-n30 mb-6">
+            <div class="bb-dashed pb-4 mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h4 class="h4">Scheduled SMS Queue</h4>
+                    <p class="text-xs text-n100 mt-0.5">Timed SMS dispatches run automatically every minute.</p>
+                </div>
+                <span class="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
+                    {{ $scheduledSms->where('status', 'Scheduled')->count() }} Pending
+                </span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full whitespace-nowrap text-sm">
+                    <thead>
+                        <tr class="bg-secondary/5">
+                            <th class="px-4 py-3 text-start">Sender / Recipients</th>
+                            <th class="px-4 py-3 text-start">Message</th>
+                            <th class="px-4 py-3 text-start">Scheduled For</th>
+                            <th class="px-4 py-3 text-start">Reserved</th>
+                            <th class="px-4 py-3 text-start">Status</th>
+                            <th class="px-4 py-3 text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach ($scheduledSms as $job)
+                            @php
+                                $tz = $job->timezone ?: 'Africa/Lagos';
+                                $jst = strtolower((string) $job->status);
+                                $jClass = match ($jst) {
+                                    'sent' => 'bg-[#10B981]/15 text-[#10B981]',
+                                    'scheduled', 'processing' => 'bg-primary/15 text-primary',
+                                    'partial' => 'bg-[#F59E0B]/15 text-[#B45309]',
+                                    'cancelled' => 'bg-n30 text-n200',
+                                    default => 'bg-error/15 text-error',
+                                };
+                            @endphp
+                            <tr class="even:bg-secondary/5">
+                                <td class="px-4 py-2.5">
+                                    <div class="font-semibold text-xs text-primary">{{ $job->sender_id }} &bull; {{ ucfirst($job->sms_type) }}</div>
+                                    <div class="text-xs text-n100">{{ $job->recipient_count }} recipient(s)</div>
+                                </td>
+                                <td class="px-4 py-2.5" title="{{ $job->message }}">{{ \Illuminate\Support\Str::limit($job->message, 38) }}</td>
+                                <td class="px-4 py-2.5 text-xs">
+                                    <div class="font-medium">{{ optional($job->scheduled_at)->copy()->setTimezone($tz)->format('M d, Y g:i A') }}</div>
+                                    <div class="text-[11px] text-n100">{{ $tz }}</div>
+                                </td>
+                                <td class="px-4 py-2.5 font-semibold">₦{{ number_format((float) $job->reserved_cost, 2) }}</td>
+                                <td class="px-4 py-2.5">
+                                    <span class="rounded-full px-3 py-1 text-xs font-semibold {{ $jClass }}">{{ $job->status }}</span>
+                                    @if (in_array($jst, ['sent', 'partial', 'failed'], true))
+                                        <div class="text-[11px] text-n100 mt-0.5">{{ $job->sent_count }} sent / {{ $job->failed_count }} failed</div>
+                                    @endif
+                                </td>
+                                <td class="px-4 py-2.5 text-end">
+                                    @if ($job->status === 'Scheduled')
+                                        <form method="POST" action="{{ route('services.sms.scheduled.cancel', $job) }}"
+                                            data-confirm="Cancel this scheduled SMS and refund ₦{{ number_format((float) $job->reserved_cost, 2) }} back to your wallet?"
+                                            data-confirm-title="Cancel Scheduled SMS"
+                                            data-confirm-label="Cancel & Refund">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn-error py-1 px-3 text-xs">Cancel &amp; Refund</button>
+                                        </form>
+                                    @else
+                                        <span class="text-xs text-n100">{{ optional($job->dispatched_at)->format('M d, H:i') ?: '—' }}</span>
+                                    @endif
+                                </td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    @endif
 
     <div class="grid grid-cols-12 gap-6">
         <div class="box col-span-12 lg:col-span-6 border border-n30">
@@ -201,6 +320,17 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     msgInput.addEventListener('input', update);
     update();
+
+    const schedFields = document.getElementById('sms-schedule-fields');
+    const submitLabel = document.getElementById('sms-submit-label');
+    const modeRadios = document.querySelectorAll('input[name="send_mode"]');
+    modeRadios.forEach((radio) => {
+        radio.addEventListener('change', () => {
+            const isSched = document.querySelector('input[name="send_mode"]:checked')?.value === 'scheduled';
+            if (schedFields) schedFields.classList.toggle('hidden', !isSched);
+            if (submitLabel) submitLabel.textContent = isSched ? 'Schedule SMS' : 'Send SMS Now';
+        });
+    });
 });
 </script>
 @endpush

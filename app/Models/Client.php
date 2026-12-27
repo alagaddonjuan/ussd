@@ -105,6 +105,11 @@ class Client extends Authenticatable
         return $this->hasMany(SmsLog::class, 'client_id');
     }
 
+    public function scheduledSms(): HasMany
+    {
+        return $this->hasMany(ScheduledSms::class, 'client_id');
+    }
+
     public function airtimeLogs(): HasMany
     {
         return $this->hasMany(AirtimeLog::class, 'client_id');

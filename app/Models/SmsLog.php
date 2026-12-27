@@ -13,6 +13,7 @@ class SmsLog extends Model
 
     protected $fillable = [
         'client_id',
+        'scheduled_sms_id',
         'sender_id',
         'sms_type',
         'phone_number',

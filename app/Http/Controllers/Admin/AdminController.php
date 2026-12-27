@@ -8,6 +8,7 @@ use App\Models\AdminAuditLog;
 use App\Models\AirtimeLog;
 use App\Models\Client;
 use App\Models\PricingTier;
+use App\Models\ScheduledSms;
 use App\Models\ServicePrice;
 use App\Models\SmsLog;
 use App\Models\Transaction;
@@ -20,6 +21,7 @@ use App\Services\MaintenanceBillingService;
 use App\Services\MonthlyUssdReportService;
 use App\Services\PerfexCrmService;
 use App\Services\RexpayService;
+use App\Services\SmsDispatchService;
 use App\Services\UssdEngineService;
 use App\Services\UssdReconciliationService;
 use Carbon\Carbon;
@@ -1045,6 +1047,8 @@ class AdminController extends Controller
         ];
 
         $smsLogs = SmsLog::query()->with('client')->orderByDesc('id')->limit(50)->get();
+        $scheduledSms = ScheduledSms::query()->with('client')->orderByDesc('id')->limit(30)->get();
+        $dueScheduledCount = ScheduledSms::query()->where('status', 'Scheduled')->where('scheduled_at', '<=', now())->count();
         $airtimeLogs = AirtimeLog::query()->with('client')->orderByDesc('id')->limit(50)->get();
         $transactions = Transaction::query()->with('client')->orderByDesc('id')->limit(50)->get();
         $webhookLogs = WebhookLog::query()->orderByDesc('id')->limit(50)->get();
@@ -1073,6 +1077,8 @@ class AdminController extends Controller
             'ussdLogs',
             'ussdSummary',
             'smsLogs',
+            'scheduledSms',
+            'dueScheduledCount',
             'airtimeLogs',
             'transactions',
             'webhookLogs',
@@ -1321,6 +1327,19 @@ class AdminController extends Controller
         $this->recordAudit($request, 'announcement.sent', "Announcement '{$data['subject']}' sent to {$emails->count()} client(s)");
 
         return back()->with('status', "Announcement dispatched to {$emails->count()} active client(s).");
+    }
+
+    public function dispatchScheduledSms(Request $request, SmsDispatchService $dispatcher): RedirectResponse
+    {
+        $summary = $dispatcher->dispatchDueCampaigns();
+        $this->recordAudit(
+            $request,
+            'sms.scheduled_dispatched',
+            "Processed {$summary['processed']} scheduled campaign(s): sent={$summary['sent']}, failed={$summary['failed']}"
+        );
+
+        return redirect()->route('admin.logs', ['tab' => 'sms'])
+            ->with('status', "Scheduled SMS queue processed: {$summary['processed']} campaign(s), {$summary['sent']} sent, {$summary['failed']} failed.");
     }
 
     protected function recordAudit(Request $request, string $action, string $details, ?int $targetClientId = null): void

@@ -1,4 +1,48 @@
 @if ($tab === 'sms')
+    @if (isset($scheduledSms) && $scheduledSms->isNotEmpty())
+        <div class="mb-5 rounded-2xl border border-n30 bg-primary/5 p-4">
+            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h5 class="font-bold text-sm">Scheduled SMS Queue ({{ $scheduledSms->count() }})</h5>
+                    <p class="text-[11px] text-n100">Due pending jobs: <strong>{{ $dueScheduledCount ?? 0 }}</strong> &bull; Runs automatically every minute via scheduler.</p>
+                </div>
+                <form method="POST" action="{{ route('admin.sms.dispatch-scheduled') }}">
+                    @csrf
+                    <button type="submit" class="btn-secondary py-1.5 px-3 text-xs">
+                        <i class="las la-clock"></i> Run Due Scheduled SMS Now
+                    </button>
+                </form>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full whitespace-nowrap text-xs">
+                    <thead>
+                        <tr class="bg-secondary/5">
+                            <th class="px-3 py-2 text-start">Client</th>
+                            <th class="px-3 py-2 text-start">Sender / Count</th>
+                            <th class="px-3 py-2 text-start">Message</th>
+                            <th class="px-3 py-2 text-start">Scheduled For</th>
+                            <th class="px-3 py-2 text-start">Reserved</th>
+                            <th class="px-3 py-2 text-start">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach ($scheduledSms as $sJob)
+                            @php $sTz = $sJob->timezone ?: 'Africa/Lagos'; @endphp
+                            <tr class="even:bg-secondary/5">
+                                <td class="px-3 py-2 font-medium">{{ $sJob->client?->name ?? 'N/A' }}</td>
+                                <td class="px-3 py-2">{{ $sJob->sender_id }} ({{ $sJob->recipient_count }})</td>
+                                <td class="px-3 py-2">{{ \Illuminate\Support\Str::limit($sJob->message, 32) }}</td>
+                                <td class="px-3 py-2">{{ optional($sJob->scheduled_at)->copy()->setTimezone($sTz)->format('Y-m-d H:i') }} ({{ $sTz }})</td>
+                                <td class="px-3 py-2">₦{{ number_format((float) $sJob->reserved_cost, 2) }}</td>
+                                <td class="px-3 py-2 font-semibold">{{ $sJob->status }} ({{ $sJob->sent_count }}/{{ $sJob->failed_count }})</td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    @endif
+
     <table class="w-full whitespace-nowrap text-sm">
         <thead>
             <tr class="bg-secondary/5">

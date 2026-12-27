@@ -7,6 +7,7 @@ use App\Mail\MaintenanceReminderMail;
 use App\Models\ApiKey;
 use App\Models\Client;
 use App\Models\PricingTier;
+use App\Models\ScheduledSms;
 use App\Models\ServicePrice;
 use App\Models\SmsLog;
 use App\Models\Transaction;
@@ -776,6 +777,139 @@ class BillingAndServicesTest extends TestCase
             'sender_id' => 'BAD_SENDER',
             'status' => 'InvalidSenderId',
             'cost' => 0,
+        ]);
+    }
+
+    public function test_scheduled_sms_reservation_cron_dispatch_idempotency_cancellation_and_api_scheduling(): void
+    {
+        config([
+            'services.africastalking.username' => 'q4test',
+            'services.africastalking.api_key' => 'at_test_key_123',
+            'services.africastalking.sender_id' => 'QFOURI',
+            'services.africastalking.promo_sender_id' => 'QFOURIPROMO',
+            'services.africastalking.base_url' => 'https://api.africastalking.com',
+            'services.africastalking.dry_run' => false,
+        ]);
+
+        $tier = PricingTier::create(['tier_name' => 'Scheduled Tier']);
+        ServicePrice::create(['pricing_tier_id' => $tier->id, 'service_name' => 'SMS', 'price' => 8.00]);
+
+        $client = Client::create([
+            'name' => 'Timer Co',
+            'email' => 'timer@q4iltd.com',
+            'password' => Hash::make('Password123!'),
+            'token_balance' => 100.00,
+            'status' => 'active',
+            'pricing_tier_id' => $tier->id,
+        ]);
+
+        $other = Client::create([
+            'name' => 'Other Co 2',
+            'email' => 'other2@q4iltd.com',
+            'password' => Hash::make('Password123!'),
+            'token_balance' => 100.00,
+            'status' => 'active',
+        ]);
+
+        ApiKey::create([
+            'client_id' => $client->id,
+            'key_name' => 'Scheduled API Key',
+            'api_key' => 'q4_sched_key_123',
+        ]);
+
+        $dispatchedCount = 0;
+        Http::fake(function ($request) use (&$dispatchedCount) {
+            $dispatchedCount++;
+
+            return Http::response([
+                'SMSMessageData' => [
+                    'Message' => 'Sent to 1/1 Total Cost: NGN 5.0000',
+                    'Recipients' => [
+                        [
+                            'statusCode' => 101,
+                            'number' => $request['to'],
+                            'status' => 'Sent',
+                            'cost' => 'NGN 5.0000',
+                            'messageId' => 'ATXid_sched_'.$dispatchedCount,
+                        ],
+                    ],
+                ],
+            ], 201);
+        });
+
+        // 1. Reject past schedule time (>2 min ago)
+        $pastLagos = now()->setTimezone('Africa/Lagos')->subHours(2)->format('Y-m-d\TH:i');
+        $this->actingAs($client)->post('/services/sms', [
+            'send_mode' => 'scheduled',
+            'scheduled_at' => $pastLagos,
+            'timezone' => 'Africa/Lagos',
+            'to' => '08012345678',
+            'message' => 'Past test',
+        ])->assertSessionHasErrors('scheduled_at');
+
+        // 2. Schedule 2 promotional recipients in Africa/Lagos (+1h ahead) -> reserves ₦16.00 upfront
+        $futureLagos = now()->setTimezone('Africa/Lagos')->addHour()->format('Y-m-d\TH:i');
+        $this->actingAs($client)->post('/services/sms', [
+            'send_mode' => 'scheduled',
+            'scheduled_at' => $futureLagos,
+            'timezone' => 'Africa/Lagos',
+            'sms_type' => 'promotional',
+            'to' => '08012345678, +2349157362494',
+            'message' => 'Scheduled Q4 Promo Campaign',
+        ])->assertSessionHas('status');
+
+        $this->assertEquals(84.00, $client->fresh()->token_balance);
+        $this->assertSame(0, $dispatchedCount);
+
+        $webJob = ScheduledSms::query()->where('client_id', $client->id)->firstOrFail();
+        $this->assertSame('Scheduled', $webJob->status);
+        $this->assertSame('QFOURIPROMO', $webJob->sender_id);
+        $this->assertSame(2, $webJob->recipient_count);
+
+        // Cron before due time must not dispatch anything
+        $this->artisan('q4:dispatch-scheduled-sms')->assertExitCode(0);
+        $this->assertSame(0, $dispatchedCount);
+
+        // 3. IDOR guard on cancel + proper owner cancel & full wallet refund
+        $this->actingAs($other)->delete("/services/sms/scheduled/{$webJob->id}")->assertStatus(403);
+        $this->actingAs($client)->delete("/services/sms/scheduled/{$webJob->id}")
+            ->assertSessionHas('status');
+
+        $this->assertSame('Cancelled', $webJob->fresh()->status);
+        $this->assertEquals(100.00, $client->fresh()->token_balance);
+
+        // 4. Schedule via REST API (/api/v1/sms/send -> HTTP 202)
+        $apiRes = $this->postJson('/api/v1/sms/send', [
+            'to' => '08034815618',
+            'sms_type' => 'transactional',
+            'message' => 'Scheduled API alert',
+            'scheduled_at' => now()->setTimezone('Africa/Lagos')->addMinutes(30)->format('Y-m-d H:i:s'),
+            'timezone' => 'Africa/Lagos',
+        ], ['X-API-Key' => 'q4_sched_key_123'])
+            ->assertStatus(202)
+            ->assertJson([
+                'ok' => true,
+                'scheduled' => true,
+                'sender_id' => 'QFOURI',
+                'reserved_cost' => 8.0,
+            ]);
+
+        $apiJobId = $apiRes->json('scheduled_sms_id');
+        $this->assertEquals(92.00, $client->fresh()->token_balance);
+
+        // Move job due & run scheduler twice -> sends exactly once cleanly
+        ScheduledSms::query()->whereKey($apiJobId)->update(['scheduled_at' => now()->subMinute()]);
+
+        $this->artisan('q4:dispatch-scheduled-sms')->assertExitCode(0);
+        $this->artisan('q4:dispatch-scheduled-sms')->assertExitCode(0);
+
+        $this->assertSame(1, $dispatchedCount);
+        $this->assertSame('Sent', ScheduledSms::find($apiJobId)->status);
+        $this->assertDatabaseHas('sms_logs', [
+            'scheduled_sms_id' => $apiJobId,
+            'phone_number' => '+2348034815618',
+            'sender_id' => 'QFOURI',
+            'status' => 'Sent',
         ]);
     }
 }

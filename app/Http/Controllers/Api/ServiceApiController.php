@@ -6,23 +6,24 @@ use App\Http\Controllers\Controller;
 use App\Models\AirtimeLog;
 use App\Models\ApiKey;
 use App\Models\Client;
-use App\Models\SmsLog;
 use App\Services\AfricasTalkingService;
 use App\Services\LowBalanceNotifier;
+use App\Services\SmsDispatchService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 class ServiceApiController extends Controller
 {
     protected ?ApiKey $resolvedApiKey = null;
 
-    public function sendSms(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): JsonResponse
+    public function sendSms(Request $request, AfricasTalkingService $at, SmsDispatchService $dispatcher): JsonResponse
     {
-        return $this->handledApiCall($request, '/api/v1/sms/send', fn () => $this->processSms($request, $at, $notifier));
+        return $this->handledApiCall($request, '/api/v1/sms/send', fn () => $this->processSms($request, $at, $dispatcher));
     }
 
-    protected function processSms(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): JsonResponse
+    protected function processSms(Request $request, AfricasTalkingService $at, SmsDispatchService $dispatcher): JsonResponse
     {
         $client = $this->authenticateApiClient($request, 'sms');
         if ($client instanceof JsonResponse) {
@@ -34,9 +35,11 @@ class ServiceApiController extends Controller
             'message' => ['required', 'string', 'max:1600'],
             'sender_id' => ['nullable', 'string', 'max:20'],
             'sms_type' => ['nullable', 'in:transactional,promotional'],
+            'scheduled_at' => ['nullable', 'date'],
+            'timezone' => ['nullable', 'timezone'],
         ]);
 
-        $recipients = $this->normalizeRecipients($data['to']);
+        $recipients = $dispatcher->parseRecipients($data['to']);
         if (empty($recipients)) {
             return response()->json(['ok' => false, 'message' => 'No valid recipient numbers supplied.'], 422);
         }
@@ -47,90 +50,62 @@ class ServiceApiController extends Controller
             trim((string) ($data['sender_id'] ?? ($smsType === 'transactional' ? ($client->sender_id ?? '') : '')))
         );
 
-        $rate = $client->getServicePrice('SMS', 3.50);
-        $pages = max(1, (int) ceil(mb_strlen($data['message']) / 160));
-        $unitCost = round($pages * $rate, 2);
-        $totalCost = round($unitCost * count($recipients), 2);
-
-        $charged = DB::transaction(function () use ($client, $totalCost): bool {
-            $locked = Client::query()->whereKey($client->id)->lockForUpdate()->first();
-            if (! $locked || (float) $locked->token_balance < $totalCost) {
-                return false;
+        if (! empty($data['scheduled_at'])) {
+            $timezone = (string) ($data['timezone'] ?? 'Africa/Lagos');
+            $scheduledUtc = Carbon::parse((string) $data['scheduled_at'], $timezone)->setTimezone('UTC');
+            if ($scheduledUtc->lt(now()->subMinutes(2))) {
+                return response()->json(['ok' => false, 'message' => 'scheduled_at must be in the future.'], 422);
             }
-            $locked->decrement('token_balance', $totalCost);
-
-            return true;
-        });
-
-        if (! $charged) {
-            return response()->json(['ok' => false, 'message' => "Insufficient wallet balance. Required: ₦{$totalCost}."], 402);
-        }
-
-        $succeeded = 0;
-        $failed = 0;
-        $results = [];
-        foreach ($recipients as $phone) {
-            $result = $at->sendSms($phone, $data['message'], $resolvedSender, $smsType);
-            $effectiveSender = $result['sender_id'] ?? $resolvedSender;
-
-            if (! $result['ok']) {
-                $failed++;
-                Client::query()->whereKey($client->id)->increment('token_balance', $unitCost);
-                SmsLog::create([
-                    'client_id' => $client->id,
-                    'sender_id' => $effectiveSender,
-                    'sms_type' => $smsType,
-                    'phone_number' => $result['to'] ?? $phone,
-                    'message' => $data['message'],
-                    'message_id' => $result['message_id'] ?? null,
-                    'cost' => 0,
-                    'upstream_cost' => (float) ($result['upstream_cost'] ?? 0),
-                    'status' => $result['status'] ?: 'Failed',
-                    'failure_reason' => $result['failure_reason'] ?? $result['message'],
-                    'created_at' => now(),
-                ]);
-                $results[] = [
-                    'to' => $result['to'] ?? $phone,
-                    'status' => $result['status'] ?: 'Failed',
-                    'error' => $result['failure_reason'] ?? $result['message'],
-                ];
-
-                continue;
+            if ($scheduledUtc->lt(now())) {
+                $scheduledUtc = now();
             }
 
-            $succeeded++;
-            SmsLog::create([
-                'client_id' => $client->id,
-                'sender_id' => $effectiveSender,
+            $scheduled = $dispatcher->scheduleBatch(
+                $client,
+                $recipients,
+                $data['message'],
+                $resolvedSender,
+                $smsType,
+                $scheduledUtc,
+                $timezone,
+                $client->id
+            );
+
+            if (! $scheduled['ok']) {
+                return response()->json(['ok' => false, 'message' => $scheduled['error']], 402);
+            }
+
+            $job = $scheduled['scheduled'];
+
+            return response()->json([
+                'ok' => true,
+                'scheduled' => true,
+                'scheduled_sms_id' => $job->id,
+                'sender_id' => $resolvedSender,
                 'sms_type' => $smsType,
-                'phone_number' => $result['to'] ?? $phone,
-                'message' => $data['message'],
-                'message_id' => $result['message_id'] ?? null,
-                'cost' => $unitCost,
-                'upstream_cost' => (float) ($result['upstream_cost'] ?? 0),
-                'status' => $result['status'],
-                'created_at' => now(),
-            ]);
-            $results[] = [
-                'to' => $result['to'] ?? $phone,
-                'status' => $result['status'],
-                'message_id' => $result['message_id'] ?? null,
-            ];
+                'recipient_count' => $job->recipient_count,
+                'reserved_cost' => $scheduled['required_cost'],
+                'scheduled_at_utc' => $job->scheduled_at->toIso8601String(),
+                'timezone' => $timezone,
+                'balance' => $scheduled['balance'],
+            ], 202);
         }
 
-        $client->refresh();
-        $notifier->checkAndNotify($client);
+        $outcome = $dispatcher->sendBatch($client, $recipients, $data['message'], $resolvedSender, $smsType);
+        if (! empty($outcome['insufficient_balance'])) {
+            return response()->json(['ok' => false, 'message' => $outcome['last_error']], 402);
+        }
 
         return response()->json([
-            'ok' => $succeeded > 0,
+            'ok' => $outcome['ok'],
             'sender_id' => $resolvedSender,
             'sms_type' => $smsType,
-            'sent' => $succeeded,
-            'failed' => $failed,
-            'total_cost' => round($succeeded * $unitCost, 2),
-            'balance' => (float) $client->token_balance,
-            'results' => $results,
-        ], $succeeded > 0 ? 200 : 502);
+            'sent' => $outcome['sent'],
+            'failed' => $outcome['failed'],
+            'total_cost' => $outcome['total_cost'],
+            'balance' => $outcome['balance'],
+            'results' => $outcome['results'],
+        ], $outcome['sent'] > 0 ? 200 : 502);
     }
 
     public function sendAirtime(Request $request, AfricasTalkingService $at, LowBalanceNotifier $notifier): JsonResponse

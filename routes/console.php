@@ -6,6 +6,7 @@ use App\Services\AfricasTalkingService;
 use App\Services\MaintenanceBillingService;
 use App\Services\MonthlyUssdReportService;
 use App\Services\PerfexCrmService;
+use App\Services\SmsDispatchService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -121,8 +122,15 @@ Artisan::command('q4:sync-perfex-paid', function (PerfexCrmService $perfex) {
     $this->info($res['message']);
 })->purpose('Sync paid Perfex CRM invoices and reactivate suspended USSD client accounts');
 
+Artisan::command('q4:dispatch-scheduled-sms {--id= : Specific due scheduled SMS ID to run}', function (SmsDispatchService $dispatcher) {
+    $jobId = $this->option('id') !== null ? (int) $this->option('id') : null;
+    $summary = $dispatcher->dispatchDueCampaigns($jobId);
+    $this->info("Scheduled SMS dispatch complete — Campaigns: {$summary['processed']}, Sent: {$summary['sent']}, Failed: {$summary['failed']}.");
+})->purpose('Dispatch all due scheduled SMS messages');
+
 Schedule::command('q4:bill-maintenance --suspend')->monthlyOn(1, '00:05');
 Schedule::command('q4:generate-monthly-reports --email')->monthlyOn(1, '00:15');
 Schedule::command('q4:remind-maintenance')->monthlyOn(20, '08:00');
 Schedule::command('q4:health-check')->hourly();
 Schedule::command('q4:sync-perfex-paid')->everyTenMinutes();
+Schedule::command('q4:dispatch-scheduled-sms')->everyMinute()->withoutOverlapping();

@@ -72,6 +72,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
     // Messaging & Airtime
     Route::get('/services', [ServiceController::class, 'index'])->name('services.index');
     Route::post('/services/sms', [ServiceController::class, 'sendSms'])->middleware('workspace.can:services.use')->name('services.sms.send');
+    Route::delete('/services/sms/scheduled/{scheduledSms}', [ServiceController::class, 'cancelScheduledSms'])->middleware('workspace.can:services.use')->name('services.sms.scheduled.cancel');
     Route::post('/services/airtime', [ServiceController::class, 'sendAirtime'])->middleware('workspace.can:services.use')->name('services.airtime.send');
     Route::get('/export/sms', [ServiceController::class, 'exportSms'])->name('export.sms');
     Route::get('/export/airtime', [ServiceController::class, 'exportAirtime'])->name('export.airtime');
@@ -174,6 +175,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
         Route::post('/logs/settle-unreconciled', [AdminController::class, 'settleUnreconciledLogs'])->name('logs.settle-unreconciled');
         Route::post('/logs/{ussdLog}/reconcile', [AdminController::class, 'reconcileSingleUssdLog'])->name('logs.reconcile-single');
         Route::post('/webhooks/{webhookLog}/replay', [AdminController::class, 'replayWebhook'])->name('webhooks.replay');
+        Route::post('/sms/dispatch-scheduled', [AdminController::class, 'dispatchScheduledSms'])->name('sms.dispatch-scheduled');
         Route::get('/reports-monthly', [AdminController::class, 'monthlyReports'])->name('reports.monthly');
         Route::get('/reports-monthly/download', [AdminController::class, 'downloadMonthlyReport'])->name('reports.monthly.download');
         Route::post('/reports-monthly/generate', [AdminController::class, 'generateMonthlyReports'])->name('reports.monthly.generate');
