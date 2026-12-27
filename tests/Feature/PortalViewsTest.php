@@ -138,6 +138,10 @@ class PortalViewsTest extends TestCase
         $this->actingAs($admin)->get('/admin/logs?tab=audit')->assertOk();
         $this->actingAs($admin)->get('/admin/ussd-menus')->assertOk();
         $this->actingAs($admin)->get('/admin/reports-monthly')->assertOk();
-        $this->actingAs($admin)->get('/admin/announcements')->assertOk();
+        $this->actingAs($admin)->get('/admin/announcements')
+            ->assertOk()
+            ->assertSee('Admin Direct SMS Dispatch')
+            ->assertSee('admin-sms-counter', false)
+            ->assertSee('updateCounter', false);
     }
 }

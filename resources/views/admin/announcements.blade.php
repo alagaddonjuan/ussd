@@ -39,7 +39,7 @@
                 </span>
             </div>
 
-            <form method="POST" action="{{ route('admin.sms.direct') }}" enctype="multipart/form-data" class="space-y-4">
+            <form method="POST" action="{{ \Illuminate\Support\Facades\Route::has('admin.sms.direct') ? route('admin.sms.direct') : url('/admin/sms/direct') }}" enctype="multipart/form-data" class="space-y-4">
                 @csrf
                 <div>
                     <label for="admin_sms_type" class="block font-medium mb-2">Sender Category</label>
@@ -156,7 +156,7 @@
     <div class="box border border-n30">
         <div class="flex flex-wrap items-center justify-between gap-2 bb-dashed pb-4 mb-4">
             <h4 class="h4">Recent Admin Direct SMS Logs</h4>
-            <span class="text-xs text-n100">Carrier DLR rejections (`Rejected` / `Failed`) update here automatically once Africa's Talking Delivery Reports callback is configured.</span>
+            <span class="text-xs text-n100">Carrier DLR rejections (<code>Rejected</code> / <code>Failed</code>) update here automatically once Africa's Talking Delivery Reports callback is configured.</span>
         </div>
         <div class="overflow-x-auto">
             <table class="w-full whitespace-nowrap text-sm">
@@ -207,7 +207,7 @@
 </div>
 @endsection
 
-@push('scripts')
+@push('page-js')
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     const rate = @json((float) $adminSmsRate);

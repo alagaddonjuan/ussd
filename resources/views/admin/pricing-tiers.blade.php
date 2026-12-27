@@ -50,7 +50,7 @@
                         <strong>₦{{ number_format((float) ($regularizedSmsPrice ?? 6.38), 2) }}/page</strong> (Tx &amp; Promo)
                     </p>
                 </div>
-                <form method="POST" action="{{ route('admin.pricing-tiers.regularize-sms') }}"
+                <form method="POST" action="{{ \Illuminate\Support\Facades\Route::has('admin.pricing-tiers.regularize-sms') ? route('admin.pricing-tiers.regularize-sms') : url('/admin/pricing-tiers/regularize-sms') }}"
                     data-confirm="Set SMS price to ₦{{ number_format((float) ($regularizedSmsPrice ?? 6.38), 2) }} (AT ₦{{ number_format((float) ($baseSmsCost ?? 5.80), 2) }} + {{ number_format((float) ($smsMarkupPercent ?? 10), 0) }}% markup) across all {{ $tiers->count() }} customer pricing tier(s)?"
                     data-confirm-title="Regularize Customer SMS Pricing"
                     data-confirm-label="Apply ₦{{ number_format((float) ($regularizedSmsPrice ?? 6.38), 2) }} to All Plans">
