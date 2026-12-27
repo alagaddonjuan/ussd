@@ -55,7 +55,7 @@ class DashboardController extends Controller
         $totalSms = SmsLog::query()->where('client_id', $client->id)->count();
         $totalUssd = UssdLog::query()->where('client_id', $client->id)->count();
         $totalAirtime = $client->airtimeLogs()->count();
-        $smsRate = $client->getServicePrice('SMS', 3.50);
+        $smsRate = $client->getEffectiveSmsRate();
         $telcoRates = $client->getTelcoUssdRates();
         $ussdRate = $client->getServicePrice('USSD', $telcoRates['mtn']['rate']);
 

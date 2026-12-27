@@ -24,7 +24,7 @@
                 <div class="grid grid-cols-3 gap-2">
                     <div>
                         <label class="block text-xs font-medium mb-1">SMS</label>
-                        <input type="number" step="0.01" min="0" name="sms_price" value="2.50" required class="w-full rounded-2xl border border-n30 bg-primary/5 px-3 py-2 text-sm" />
+                        <input type="number" step="0.01" min="0" name="sms_price" value="{{ number_format((float) ($regularizedSmsPrice ?? 6.38), 2, '.', '') }}" required class="w-full rounded-2xl border border-n30 bg-primary/5 px-3 py-2 text-sm" />
                     </div>
                     <div>
                         <label class="block text-xs font-medium mb-1">USSD</label>
@@ -41,7 +41,26 @@
 
         <!-- Tier List -->
         <div class="box col-span-12 lg:col-span-8 border border-n30 space-y-4">
-            <h4 class="h4 bb-dashed pb-4">Configured Service Tiers</h4>
+            <div class="flex flex-wrap items-center justify-between gap-3 bb-dashed pb-4">
+                <div>
+                    <h4 class="h4">Configured Service Tiers</h4>
+                    <p class="text-xs text-n100 mt-1">
+                        AT Base SMS Cost: <strong>₦{{ number_format((float) ($baseSmsCost ?? 5.80), 2) }}</strong> (Admin direct rate)
+                        &bull; Customer Plans (+{{ number_format((float) ($smsMarkupPercent ?? 10), 0) }}% markup):
+                        <strong>₦{{ number_format((float) ($regularizedSmsPrice ?? 6.38), 2) }}/page</strong> (Tx &amp; Promo)
+                    </p>
+                </div>
+                <form method="POST" action="{{ route('admin.pricing-tiers.regularize-sms') }}"
+                    data-confirm="Set SMS price to ₦{{ number_format((float) ($regularizedSmsPrice ?? 6.38), 2) }} (AT ₦{{ number_format((float) ($baseSmsCost ?? 5.80), 2) }} + {{ number_format((float) ($smsMarkupPercent ?? 10), 0) }}% markup) across all {{ $tiers->count() }} customer pricing tier(s)?"
+                    data-confirm-title="Regularize Customer SMS Pricing"
+                    data-confirm-label="Apply ₦{{ number_format((float) ($regularizedSmsPrice ?? 6.38), 2) }} to All Plans">
+                    @csrf
+                    <button type="submit" class="btn-secondary py-2 px-3.5 text-xs">
+                        <i class="las la-sync"></i>
+                        <span>Apply ₦{{ number_format((float) ($regularizedSmsPrice ?? 6.38), 2) }} (+{{ number_format((float) ($smsMarkupPercent ?? 10), 0) }}%) SMS Rate to All Plans</span>
+                    </button>
+                </form>
+            </div>
             @foreach ($tiers as $tier)
                 @php
                     $prices = $tier->servicePrices->pluck('price', 'service_name');
@@ -61,7 +80,7 @@
                                     USSD AT {{ $tierMultiplier }}
                                 </span>
                             </div>
-                            <span class="text-xs text-n100">{{ $tier->clients_count }} assigned client(s) · SMS &amp; Airtime stay 1x</span>
+                            <span class="text-xs text-n100">{{ $tier->clients_count }} assigned client(s) &middot; SMS: ₦{{ number_format((float) ($prices['SMS'] ?? ($regularizedSmsPrice ?? 6.38)), 2) }}/page (Admin direct: ₦{{ number_format((float) ($baseSmsCost ?? 5.80), 2) }}) &middot; Airtime 1x</span>
                         </div>
                         @if ($tier->clients_count === 0)
                             <form method="POST" action="{{ route('admin.pricing-tiers.destroy', $tier) }}"
@@ -79,7 +98,7 @@
                         @method('PUT')
                         <div class="col-span-4 md:col-span-3">
                             <label class="block text-xs mb-1">SMS Price</label>
-                            <input type="number" step="0.01" min="0" name="sms_price" value="{{ $prices['SMS'] ?? 2.50 }}" required class="w-full rounded-xl border border-n30 bg-n0 px-3 py-2 text-xs" />
+                            <input type="number" step="0.01" min="0" name="sms_price" value="{{ $prices['SMS'] ?? number_format((float) ($regularizedSmsPrice ?? 6.38), 2, '.', '') }}" required class="w-full rounded-xl border border-n30 bg-n0 px-3 py-2 text-xs" />
                         </div>
                         <div class="col-span-4 md:col-span-3">
                             <label class="block text-xs mb-1">USSD Price</label>

@@ -139,7 +139,7 @@
                             <li class="menu-li">
                                 <a href="{{ route('admin.announcements') }}" class="menu-link {{ request()->routeIs('admin.announcements') ? 'active' : '' }}">
                                     <i class="las la-bullhorn"></i>
-                                    <span>Broadcast</span>
+                                    <span>Direct SMS &amp; Broadcast</span>
                                 </a>
                             </li>
                         </ul>

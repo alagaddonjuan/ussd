@@ -473,8 +473,55 @@ class AdminController extends Controller
     {
         $tiers = PricingTier::query()->with('servicePrices')->withCount('clients')->orderBy('id')->get();
         $telcoRates = UssdPricing::query()->orderBy('network_name')->get();
+        $baseSmsCost = round((float) config('services.sms.base_cost', 5.80), 2);
+        $smsMarkupPercent = round((float) config('services.sms.markup_percent', 10.0), 2);
+        $regularizedSmsPrice = Client::defaultCustomerSmsPrice();
 
-        return view('admin.pricing-tiers', compact('tiers', 'telcoRates'));
+        return view('admin.pricing-tiers', compact(
+            'tiers',
+            'telcoRates',
+            'baseSmsCost',
+            'smsMarkupPercent',
+            'regularizedSmsPrice'
+        ));
+    }
+
+    public function regularizeSmsPricing(Request $request): RedirectResponse
+    {
+        $baseCost = round((float) config('services.sms.base_cost', 5.80), 2);
+        $markupPercent = round((float) config('services.sms.markup_percent', 10.0), 2);
+        $regularizedPrice = Client::defaultCustomerSmsPrice();
+        $tiers = PricingTier::query()->get();
+
+        DB::transaction(function () use ($tiers, $regularizedPrice): void {
+            foreach ($tiers as $tier) {
+                ServicePrice::updateOrCreate(
+                    ['pricing_tier_id' => $tier->id, 'service_name' => 'SMS'],
+                    ['price' => $regularizedPrice]
+                );
+            }
+        });
+
+        $this->recordAudit(
+            $request,
+            'pricing.sms_regularized',
+            sprintf(
+                'Regularized SMS price to ₦%.2f (AT Base ₦%.2f + %.0f%% markup) across %d tier(s).',
+                $regularizedPrice,
+                $baseCost,
+                $markupPercent,
+                $tiers->count()
+            )
+        );
+
+        return back()->with('status', sprintf(
+            'All %d customer tier(s) regularized to ₦%s/page (Base ₦%s + %.0f%% markup). Admin direct sends stay ₦%s.',
+            $tiers->count(),
+            number_format($regularizedPrice, 2),
+            number_format($baseCost, 2),
+            $markupPercent,
+            number_format($baseCost, 2)
+        ));
     }
 
     public function storeTier(Request $request): RedirectResponse
@@ -1049,6 +1096,11 @@ class AdminController extends Controller
         $smsLogs = SmsLog::query()->with('client')->orderByDesc('id')->limit(50)->get();
         $scheduledSms = ScheduledSms::query()->with('client')->orderByDesc('id')->limit(30)->get();
         $dueScheduledCount = ScheduledSms::query()->where('status', 'Scheduled')->where('scheduled_at', '<=', now())->count();
+        $smsDlrCount = WebhookLog::query()->where('provider', 'sms_gateway')->count();
+        $recentSmsRejected = SmsLog::query()
+            ->whereRaw("LOWER(COALESCE(status, '')) IN ('rejected', 'failed', 'deliveryfailure', 'expired', 'invalid', 'undelivered')")
+            ->where('created_at', '>=', now()->subDay())
+            ->count();
         $airtimeLogs = AirtimeLog::query()->with('client')->orderByDesc('id')->limit(50)->get();
         $transactions = Transaction::query()->with('client')->orderByDesc('id')->limit(50)->get();
         $webhookLogs = WebhookLog::query()->orderByDesc('id')->limit(50)->get();
@@ -1079,6 +1131,8 @@ class AdminController extends Controller
             'smsLogs',
             'scheduledSms',
             'dueScheduledCount',
+            'smsDlrCount',
+            'recentSmsRejected',
             'airtimeLogs',
             'transactions',
             'webhookLogs',
@@ -1304,11 +1358,120 @@ class AdminController extends Controller
         return back()->with('status', "Deleted {$deleted} archived USSD menu(s).");
     }
 
-    public function announcements(): View
+    public function announcements(Request $request, AfricasTalkingService $at): View
     {
         $activeCount = Client::query()->where('status', 'active')->count();
+        $admin = $request->user();
+        $adminSmsRate = $admin->getEffectiveSmsRate();
+        $customerDefaultSmsRate = Client::defaultCustomerSmsPrice();
+        $txSender = $at->resolveSenderId('transactional');
+        $promoSender = $at->resolveSenderId('promotional');
+        $atLive = $at->isLiveConfigured();
+        $recentDirectSms = SmsLog::query()
+            ->where('client_id', $admin->id)
+            ->orderByDesc('id')
+            ->limit(10)
+            ->get();
 
-        return view('admin.announcements', compact('activeCount'));
+        return view('admin.announcements', compact(
+            'activeCount',
+            'admin',
+            'adminSmsRate',
+            'customerDefaultSmsRate',
+            'txSender',
+            'promoSender',
+            'atLive',
+            'recentDirectSms'
+        ));
+    }
+
+    public function sendDirectSms(Request $request, AfricasTalkingService $at, SmsDispatchService $dispatcher): RedirectResponse
+    {
+        $data = $request->validate([
+            'to' => ['nullable', 'string', 'max:5000'],
+            'recipients_csv' => ['nullable', 'file', 'mimes:csv,txt', 'max:2048'],
+            'sms_type' => ['nullable', 'in:transactional,promotional'],
+            'send_mode' => ['nullable', 'in:now,scheduled'],
+            'scheduled_at' => ['nullable', 'required_if:send_mode,scheduled', 'date'],
+            'timezone' => ['nullable', 'timezone'],
+            'message' => ['required', 'string', 'max:1600'],
+        ]);
+
+        $rawTo = trim((string) ($data['to'] ?? ''));
+        if ($request->hasFile('recipients_csv')) {
+            $csvContent = (string) file_get_contents($request->file('recipients_csv')->getRealPath());
+            $rawTo .= ($rawTo !== '' ? ',' : '').$csvContent;
+        }
+
+        $recipients = $dispatcher->parseRecipients($rawTo);
+        if (empty($recipients)) {
+            return back()->withInput()->withErrors(['to' => 'Provide at least one valid Nigerian or international phone number (e.g. +2348012345678 or 08012345678), or upload a CSV/TXT file.']);
+        }
+
+        $admin = $request->user();
+        $smsType = (string) ($data['sms_type'] ?? 'transactional');
+        $resolvedSender = $at->resolveSenderId($smsType);
+
+        $sendMode = (string) ($data['send_mode'] ?? 'now');
+        if ($sendMode === 'scheduled') {
+            $timezone = (string) ($data['timezone'] ?: 'Africa/Lagos');
+            $scheduledUtc = Carbon::parse((string) $data['scheduled_at'], $timezone)->setTimezone('UTC');
+            if ($scheduledUtc->lt(now()->subMinutes(2))) {
+                return back()->withInput()->withErrors(['scheduled_at' => 'Scheduled date and time must be in the future.']);
+            }
+            if ($scheduledUtc->lt(now())) {
+                $scheduledUtc = now();
+            }
+
+            $scheduled = $dispatcher->scheduleBatch(
+                $admin,
+                $recipients,
+                $data['message'],
+                $resolvedSender,
+                $smsType,
+                $scheduledUtc,
+                $timezone,
+                $admin->id
+            );
+
+            if (! $scheduled['ok']) {
+                return back()->withInput()->withErrors(['sms' => $scheduled['error'] ?? 'Could not schedule direct SMS.']);
+            }
+
+            $displayTime = $scheduledUtc->copy()->setTimezone($timezone)->format('M d, Y g:i A');
+            $this->recordAudit(
+                $request,
+                'sms.admin_direct_scheduled',
+                "Admin scheduled direct SMS via {$resolvedSender} for ".count($recipients)." recipient(s) at {$displayTime} ({$timezone}), reserved ₦".number_format($scheduled['required_cost'], 2),
+                $admin->id
+            );
+
+            return back()->with('status', "Admin Direct SMS scheduled via {$resolvedSender} for ".count($recipients)." recipient(s) on {$displayTime} ({$timezone}). Base cost: ₦".number_format($scheduled['required_cost'], 2).'.');
+        }
+
+        $outcome = $dispatcher->sendBatch($admin, $recipients, $data['message'], $resolvedSender, $smsType);
+        if (! empty($outcome['insufficient_balance'])) {
+            return back()->withInput()->withErrors(['sms' => $outcome['last_error']]);
+        }
+
+        if ((int) $outcome['sent'] === 0) {
+            return back()
+                ->withInput()
+                ->withErrors(['sms' => $outcome['last_error'] ?: 'Admin Direct SMS dispatch failed for all recipients.']);
+        }
+
+        $this->recordAudit(
+            $request,
+            'sms.admin_direct',
+            "Admin sent direct SMS via {$resolvedSender} ({$smsType}): {$outcome['sent']} sent, {$outcome['failed']} failed, cost ₦".number_format((float) $outcome['total_cost'], 2),
+            $admin->id
+        );
+
+        $summary = count($recipients) === 1
+            ? "Admin Direct SMS dispatched via {$resolvedSender} ({$outcome['last_status']}). Base Cost: ₦".number_format((float) $outcome['total_cost'], 2).'.'
+            : "Admin Direct Bulk SMS finished via {$resolvedSender}: {$outcome['sent']} sent, {$outcome['failed']} failed. Base Cost: ₦".number_format((float) $outcome['total_cost'], 2).'.';
+
+        return back()->with('status', $summary);
     }
 
     public function sendAnnouncement(Request $request): RedirectResponse

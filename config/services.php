@@ -34,6 +34,11 @@ return [
         'dry_run' => env('AT_DRY_RUN', true),
     ],
 
+    'sms' => [
+        'base_cost' => (float) env('SMS_BASE_COST', 5.80),
+        'markup_percent' => (float) env('SMS_MARKUP_PERCENT', 10.0),
+    ],
+
     'paystack' => [
         'secret_key' => env('PAYSTACK_SECRET_KEY'),
         'public_key' => env('PAYSTACK_PUBLIC_KEY'),

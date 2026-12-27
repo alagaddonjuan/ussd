@@ -45,7 +45,7 @@ class DatabaseSeeder extends Seeder
         );
 
         foreach ([
-            ['service_name' => 'SMS', 'price' => 2.50],
+            ['service_name' => 'SMS', 'price' => 6.38],
             ['service_name' => 'USSD', 'price' => 3.50],
             ['service_name' => 'AIRTIME', 'price' => 1.00],
         ] as $price) {

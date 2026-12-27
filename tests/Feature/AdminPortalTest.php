@@ -4,8 +4,11 @@ namespace Tests\Feature;
 
 use App\Mail\AnnouncementMail;
 use App\Mail\GatewayAlertMail;
+use App\Models\AdminAuditLog;
 use App\Models\Client;
 use App\Models\PricingTier;
+use App\Models\ServicePrice;
+use App\Models\SmsLog;
 use App\Models\Transaction;
 use App\Models\UssdLog;
 use App\Models\WebhookLog;
@@ -1537,5 +1540,97 @@ class AdminPortalTest extends TestCase
             ->assertJsonPath('overall', 'up')
             ->assertJsonPath('checks.checkout.up', true)
             ->assertJsonPath('checks.api.up', true);
+    }
+
+    public function test_admin_can_send_direct_sms_at_base_cost_and_regularize_all_customer_tiers(): void
+    {
+        config()->set('services.sms.base_cost', 5.80);
+        config()->set('services.sms.markup_percent', 10.0);
+        config()->set('services.africastalking.dry_run', true);
+
+        $tierA = PricingTier::create(['tier_name' => 'Basic Plan']);
+        ServicePrice::create(['pricing_tier_id' => $tierA->id, 'service_name' => 'SMS', 'price' => 2.50]);
+
+        $tierB = PricingTier::create(['tier_name' => 'Max Plan']);
+        ServicePrice::create(['pricing_tier_id' => $tierB->id, 'service_name' => 'SMS', 'price' => 4.00]);
+
+        $admin = Client::create([
+            'name' => 'Q4 Admin',
+            'email' => 'admin-direct-test@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'status' => 'active',
+            'token_balance' => 100.00,
+            'pricing_tier_id' => $tierA->id,
+        ]);
+
+        $client = Client::create([
+            'name' => 'Tier Client',
+            'email' => 'tier-client@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => false,
+            'status' => 'active',
+            'token_balance' => 100.00,
+            'pricing_tier_id' => $tierA->id,
+        ]);
+
+        // Clients cannot call admin direct SMS or bulk tier regularization
+        $this->actingAs($client)->post('/admin/pricing-tiers/regularize-sms')->assertStatus(403);
+        $this->actingAs($client)->post('/admin/sms/direct', [
+            'to' => '08012345678',
+            'message' => 'Unauthorized',
+        ])->assertStatus(403);
+
+        // Regularize all tiers to ₦6.38 (5.80 + 10%)
+        $this->actingAs($admin)
+            ->post('/admin/pricing-tiers/regularize-sms')
+            ->assertRedirect()
+            ->assertSessionHas('status');
+
+        $this->assertEquals(6.38, round($client->fresh()->getEffectiveSmsRate(), 2));
+        $this->assertDatabaseHas('service_prices', [
+            'pricing_tier_id' => $tierA->id,
+            'service_name' => 'SMS',
+            'price' => 6.38,
+        ]);
+        $this->assertDatabaseHas('service_prices', [
+            'pricing_tier_id' => $tierB->id,
+            'service_name' => 'SMS',
+            'price' => 6.38,
+        ]);
+
+        // Admin views Direct SMS & Broadcast UI and sends transactional + promotional SMS at ₦5.80 base cost
+        $this->actingAs($admin)
+            ->get('/admin/announcements')
+            ->assertOk()
+            ->assertSee('Admin Direct SMS Dispatch')
+            ->assertSee('5.80')
+            ->assertSee('6.38');
+
+        $this->actingAs($admin)->post('/admin/sms/direct', [
+            'sms_type' => 'transactional',
+            'to' => '08012345678',
+            'message' => 'Direct Admin Transactional SMS',
+        ])->assertSessionHas('status');
+
+        $this->actingAs($admin)->post('/admin/sms/direct', [
+            'sms_type' => 'promotional',
+            'to' => '08098765432',
+            'message' => 'Direct Admin Promo SMS',
+        ])->assertSessionHas('status');
+
+        $this->assertEquals(88.40, round((float) $admin->fresh()->token_balance, 2));
+        $this->assertSame(2, SmsLog::query()->where('client_id', $admin->id)->where('cost', 5.80)->count());
+        $this->assertDatabaseHas('admin_audit_logs', [
+            'actor_id' => $admin->id,
+            'action' => 'sms.admin_direct',
+        ]);
+
+        // Public landing page shows regularized ₦6.38 rate without mentioning AT or markup internals
+        $this->get('/')
+            ->assertOk()
+            ->assertSee('6.38')
+            ->assertDontSee("Africa's Talking")
+            ->assertDontSee('10%');
     }
 }

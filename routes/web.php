@@ -162,6 +162,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
 
         Route::get('/pricing-tiers', [AdminController::class, 'pricingTiers'])->name('pricing-tiers');
         Route::post('/pricing-tiers', [AdminController::class, 'storeTier'])->name('pricing-tiers.store');
+        Route::post('/pricing-tiers/regularize-sms', [AdminController::class, 'regularizeSmsPricing'])->name('pricing-tiers.regularize-sms');
         Route::put('/pricing-tiers/{tier}', [AdminController::class, 'updateTierPrices'])->name('pricing-tiers.update');
         Route::delete('/pricing-tiers/{tier}', [AdminController::class, 'destroyTier'])->name('pricing-tiers.destroy');
         Route::post('/telco-rates', [AdminController::class, 'storeTelcoRate'])->name('telco-rates.store');
@@ -175,6 +176,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
         Route::post('/logs/settle-unreconciled', [AdminController::class, 'settleUnreconciledLogs'])->name('logs.settle-unreconciled');
         Route::post('/logs/{ussdLog}/reconcile', [AdminController::class, 'reconcileSingleUssdLog'])->name('logs.reconcile-single');
         Route::post('/webhooks/{webhookLog}/replay', [AdminController::class, 'replayWebhook'])->name('webhooks.replay');
+        Route::post('/sms/direct', [AdminController::class, 'sendDirectSms'])->name('sms.direct');
         Route::post('/sms/dispatch-scheduled', [AdminController::class, 'dispatchScheduledSms'])->name('sms.dispatch-scheduled');
         Route::get('/reports-monthly', [AdminController::class, 'monthlyReports'])->name('reports.monthly');
         Route::get('/reports-monthly/download', [AdminController::class, 'downloadMonthlyReport'])->name('reports.monthly.download');

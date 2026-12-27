@@ -202,6 +202,27 @@ class Client extends Authenticatable
         };
     }
 
+    public static function defaultCustomerSmsPrice(): float
+    {
+        $base = (float) config('services.sms.base_cost', 5.80);
+        $markup = (float) config('services.sms.markup_percent', 10.0);
+
+        return round($base * (1 + ($markup / 100)), 2);
+    }
+
+    /**
+     * Resolve effective per-page SMS rate: AT base cost (₦5.80) for Admin direct sends,
+     * and tier price (default +10% markup = ₦6.38) for customer accounts.
+     */
+    public function getEffectiveSmsRate(): float
+    {
+        if ($this->isAdmin()) {
+            return round((float) config('services.sms.base_cost', 5.80), 2);
+        }
+
+        return $this->getServicePrice('SMS', self::defaultCustomerSmsPrice());
+    }
+
     public function getServicePrice(string $serviceName, float $default = 1.0): float
     {
         if (! $this->pricing_tier_id) {

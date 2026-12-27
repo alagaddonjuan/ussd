@@ -23,7 +23,7 @@ class ServiceController extends Controller
     public function index(Request $request, AfricasTalkingService $at): View
     {
         $client = $request->user()->workspaceOwner();
-        $smsRate = $client->getServicePrice('SMS', 3.50);
+        $smsRate = $client->getEffectiveSmsRate();
         $airtimeRate = $client->getServicePrice('AIRTIME', 1.00);
         $atLive = $at->isLiveConfigured();
         $transactionalSender = $at->resolveSenderId('transactional', $client->sender_id);
@@ -47,6 +47,14 @@ class ServiceController extends Controller
             ->limit(25)
             ->get();
 
+        $recentRejectedSms = SmsLog::query()
+            ->where('client_id', $client->id)
+            ->whereRaw("LOWER(COALESCE(status, '')) IN ('rejected', 'failed', 'deliveryfailure', 'expired', 'invalid', 'undelivered')")
+            ->where('created_at', '>=', now()->subDay())
+            ->orderByDesc('id')
+            ->limit(5)
+            ->get();
+
         return view('client.services', compact(
             'client',
             'smsRate',
@@ -56,7 +64,8 @@ class ServiceController extends Controller
             'promotionalSender',
             'smsLogs',
             'scheduledSms',
-            'airtimeLogs'
+            'airtimeLogs',
+            'recentRejectedSms'
         ));
     }
 

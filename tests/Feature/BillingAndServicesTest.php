@@ -912,4 +912,203 @@ class BillingAndServicesTest extends TestCase
             'status' => 'Sent',
         ]);
     }
+
+    public function test_admin_pays_wholesale_sms_rate_while_customers_pay_ten_percent_markup(): void
+    {
+        config()->set('services.sms.base_cost', 5.80);
+        config()->set('services.sms.markup_percent', 10.0);
+        config()->set('services.africastalking.dry_run', false);
+        config()->set('services.africastalking.username', 'q4iltd');
+        config()->set('services.africastalking.api_key', 'live_test_key_580');
+        config()->set('services.africastalking.sender_id', 'QFOURI');
+        config()->set('services.africastalking.promo_sender_id', 'QFOURIPROMO');
+
+        $tier = PricingTier::create(['tier_name' => 'Basic Plan']);
+        ServicePrice::create(['pricing_tier_id' => $tier->id, 'service_name' => 'SMS', 'price' => 6.38]);
+
+        $customer = Client::create([
+            'name' => 'Customer Acct',
+            'email' => 'customer-580@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => false,
+            'status' => 'active',
+            'token_balance' => 100.00,
+            'pricing_tier_id' => null, // verifies fallback = 5.80 + 10% = 6.38 even without tier
+        ]);
+
+        $admin = Client::create([
+            'name' => 'Admin Direct Acct',
+            'email' => 'admin-580@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'status' => 'active',
+            'token_balance' => 100.00,
+            'pricing_tier_id' => $tier->id, // even on a customer tier, admin pays wholesale 5.80
+        ]);
+
+        $seq = 0;
+        Http::fake(function ($request) use (&$seq) {
+            $seq++;
+
+            return Http::response([
+                'SMSMessageData' => [
+                    'Message' => 'Sent to 1/1 Total Cost: NGN 5.8000',
+                    'Recipients' => [
+                        [
+                            'statusCode' => 101,
+                            'number' => $request['to'],
+                            'status' => 'Sent',
+                            'cost' => 'NGN 5.8000',
+                            'messageId' => 'ATXid_rate_'.$seq,
+                        ],
+                    ],
+                ],
+            ], 201);
+        });
+
+        // Customer sees ₦6.38 and never sees internal AT copy on /services
+        $this->actingAs($customer)
+            ->get('/services')
+            ->assertOk()
+            ->assertSee('6.38')
+            ->assertDontSee("Africa's Talking");
+
+        // Customer transactional + promotional each charged ₦6.38 (total ₦12.76)
+        $this->actingAs($customer)->post('/services/sms', [
+            'sms_type' => 'transactional',
+            'to' => '07034616262',
+            'message' => 'Customer Tx message',
+        ])->assertSessionHas('status');
+
+        $this->actingAs($customer)->post('/services/sms', [
+            'sms_type' => 'promotional',
+            'to' => '08034815618',
+            'message' => 'Customer Promo message',
+        ])->assertSessionHas('status');
+
+        $this->assertEquals(87.24, round((float) $customer->fresh()->token_balance, 2));
+        $this->assertDatabaseHas('sms_logs', [
+            'client_id' => $customer->id,
+            'sender_id' => 'QFOURI',
+            'sms_type' => 'transactional',
+            'cost' => 6.38,
+        ]);
+        $this->assertDatabaseHas('sms_logs', [
+            'client_id' => $customer->id,
+            'sender_id' => 'QFOURIPROMO',
+            'sms_type' => 'promotional',
+            'cost' => 6.38,
+        ]);
+
+        // Admin sending via /services AND via Admin Direct endpoint pays ₦5.80 (0% markup)
+        $this->actingAs($admin)
+            ->get('/services')
+            ->assertOk()
+            ->assertSee('5.80')
+            ->assertSee('Admin Base Rate');
+
+        $this->actingAs($admin)->post('/services/sms', [
+            'sms_type' => 'transactional',
+            'to' => '07034616262',
+            'message' => 'Admin Tx via /services',
+        ])->assertSessionHas('status');
+
+        $this->actingAs($admin)->post('/admin/sms/direct', [
+            'sms_type' => 'promotional',
+            'to' => '08034815618',
+            'message' => 'Admin Promo via /admin',
+        ])->assertSessionHas('status');
+
+        $this->assertEquals(88.40, round((float) $admin->fresh()->token_balance, 2));
+        $this->assertDatabaseHas('sms_logs', [
+            'client_id' => $admin->id,
+            'sender_id' => 'QFOURI',
+            'cost' => 5.80,
+            'upstream_cost' => 5.80,
+        ]);
+        $this->assertDatabaseHas('sms_logs', [
+            'client_id' => $admin->id,
+            'sender_id' => 'QFOURIPROMO',
+            'cost' => 5.80,
+            'upstream_cost' => 5.80,
+        ]);
+    }
+
+    public function test_dlr_rejection_webhook_updates_sms_and_surfaces_feedback_on_services_and_admin_logs(): void
+    {
+        config()->set('services.africastalking.dry_run', false);
+        config()->set('services.africastalking.username', 'q4iltd');
+        config()->set('services.africastalking.api_key', 'live_test_key_dlr');
+        config()->set('services.africastalking.sender_id', 'QFOURI');
+
+        $admin = Client::create([
+            'name' => 'Q4 Admin',
+            'email' => 'admin-dlr@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'status' => 'active',
+            'token_balance' => 100.00,
+        ]);
+
+        Http::fake([
+            'https://api.africastalking.com/version1/messaging' => Http::response([
+                'SMSMessageData' => [
+                    'Message' => 'Sent to 1/1 Total Cost: NGN 5.8000',
+                    'Recipients' => [
+                        [
+                            'statusCode' => 101,
+                            'number' => '+2347034616262',
+                            'status' => 'Sent',
+                            'cost' => 'NGN 5.8000',
+                            'messageId' => 'ATXid_rej_703',
+                        ],
+                    ],
+                ],
+            ], 201),
+        ]);
+
+        $this->actingAs($admin)->post('/admin/sms/direct', [
+            'sms_type' => 'transactional',
+            'to' => '+2347034616262',
+            'message' => 'Dear Michael, Kindly download the Auth or Google Auth to receive further codes.',
+        ])->assertSessionHas('status');
+
+        // Async DLR webhook arrives with Rejected status and empty failureReason
+        $this->post('/sms/delivery-reports', [
+            'id' => 'ATXid_rej_703',
+            'phoneNumber' => '+2347034616262',
+            'networkCode' => '62130',
+            'status' => 'Rejected',
+            'failureReason' => '',
+            'retryCount' => '0',
+            'cost' => 'NGN 5.8000',
+        ])->assertOk();
+
+        $sms = SmsLog::query()->where('message_id', 'ATXid_rej_703')->firstOrFail();
+        $this->assertSame('Rejected', $sms->status);
+        $this->assertSame('MTN Nigeria', $sms->network_code);
+        $this->assertEquals(5.80, $sms->upstream_cost);
+        $this->assertStringContainsString('Carrier DLR Rejected', (string) $sms->failure_reason);
+
+        $this->assertDatabaseHas('webhook_logs', [
+            'provider' => 'sms_gateway',
+            'outcome' => 'Rejected',
+        ]);
+
+        // /services surfaces the rejection alert while staying white-labeled (no "Africa's Talking")
+        $this->actingAs($admin)
+            ->get('/services')
+            ->assertOk()
+            ->assertSee('+2347034616262')
+            ->assertSee('Carrier DLR Rejected')
+            ->assertDontSee("Africa's Talking");
+
+        // Admin Logs displays DLR report count & 24h SMS Rejected badge
+        $this->actingAs($admin)
+            ->get('/admin/logs?tab=sms')
+            ->assertOk()
+            ->assertSee('DLR Reports: 1')
+            ->assertSee('24h SMS Rejected/Failed: 1')
+            ->assertSee('Carrier DLR Rejected');
+    }
 }

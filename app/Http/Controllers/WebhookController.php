@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Client;
+use App\Models\ScheduledSms;
 use App\Models\SmsLog;
 use App\Models\Transaction;
 use App\Models\WebhookLog;
@@ -245,12 +246,19 @@ class WebhookController extends Controller
     {
         $start = microtime(true);
 
-        $messageId = trim((string) ($request->input('id') ?? $request->input('messageId') ?? ''));
-        $status = trim((string) ($request->input('status') ?? ''));
-        $rawPhone = trim((string) ($request->input('phoneNumber') ?? ''));
+        $messageId = trim((string) ($request->input('id') ?? $request->input('messageId') ?? $request->input('msgId') ?? ''));
+        $status = trim((string) ($request->input('status') ?? $request->input('deliveryStatus') ?? ''));
+        $rawPhone = trim((string) ($request->input('phoneNumber') ?? $request->input('to') ?? ''));
         $phone = AfricasTalkingService::normalizePhone($rawPhone) ?? $rawPhone;
         $networkCode = trim((string) ($request->input('networkCode') ?? ''));
-        $failureReason = trim((string) ($request->input('failureReason') ?? $request->input('errorMessage') ?? ''));
+        $failureReason = trim((string) (
+            $request->input('failureReason')
+            ?? $request->input('errorMessage')
+            ?? $request->input('description')
+            ?? $request->input('reason')
+            ?? ''
+        ));
+        $retryCount = $request->input('retryCount');
         $atCost = AfricasTalkingService::parseCostAmount($request->input('cost'));
 
         $smsLog = null;
@@ -260,12 +268,28 @@ class WebhookController extends Controller
         if (! $smsLog && $phone !== '') {
             $smsLog = SmsLog::query()
                 ->where('phone_number', $phone)
-                ->where('created_at', '>=', now()->subDay())
+                ->where('created_at', '>=', now()->subHours(48))
                 ->orderByDesc('id')
                 ->first();
         }
 
+        $normalizedStatus = strtolower($status);
+        $isFailure = in_array($normalizedStatus, ['rejected', 'failed', 'deliveryfailure', 'expired', 'invalid', 'undelivered'], true);
+
         if ($smsLog) {
+            if ($isFailure && $failureReason === '') {
+                $resolvedNetwork = $networkCode !== ''
+                    ? $engine->resolveNetworkName($networkCode, $phone)
+                    : ($smsLog->network_code ?: 'carrier route');
+                $retryNote = ($retryCount !== null && $retryCount !== '') ? ", retries: {$retryCount}" : '';
+                $failureReason = sprintf(
+                    'Carrier DLR %s (%s — check DND or sender ID route%s)',
+                    $status !== '' ? $status : 'Rejected',
+                    $resolvedNetwork,
+                    $retryNote
+                );
+            }
+
             $updates = [];
             if ($status !== '') {
                 $updates['status'] = $status;
@@ -282,12 +306,24 @@ class WebhookController extends Controller
             if ($messageId !== '' && empty($smsLog->message_id)) {
                 $updates['message_id'] = $messageId;
             }
-            if (in_array(strtolower($status), ['success', 'sent', 'failed', 'rejected'], true)) {
+            if ($isFailure || in_array($normalizedStatus, ['success', 'sent', 'delivered'], true)) {
                 $updates['delivered_at'] = now();
             }
 
             if (! empty($updates)) {
                 $smsLog->update($updates);
+            }
+
+            if ($isFailure && $smsLog->scheduled_sms_id) {
+                $scheduled = ScheduledSms::query()->find($smsLog->scheduled_sms_id);
+                if ($scheduled) {
+                    $note = sprintf('DLR %s (%s): %s', $status !== '' ? $status : 'Rejected', $phone, $failureReason);
+                    $existing = trim((string) $scheduled->error_summary);
+                    $combined = $existing === '' ? $note : ($existing.'; '.$note);
+                    $scheduled->update([
+                        'error_summary' => mb_substr($combined, 0, 250),
+                    ]);
+                }
             }
         }
 
@@ -305,6 +341,7 @@ class WebhookController extends Controller
                     'networkCode' => $networkCode,
                     'status' => $status,
                     'failureReason' => $failureReason,
+                    'retryCount' => $retryCount,
                     'cost' => $request->input('cost'),
                 ]) ?: '', 0, 480),
                 'created_at' => now(),

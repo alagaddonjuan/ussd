@@ -44,7 +44,7 @@ class SmsDispatchService
 
     public function calculateUnitCost(Client $client, string $message): float
     {
-        $rate = $client->getServicePrice('SMS', 3.50);
+        $rate = $client->getEffectiveSmsRate();
         $pages = max(1, (int) ceil(mb_strlen($message) / 160));
 
         return round($pages * $rate, 2);

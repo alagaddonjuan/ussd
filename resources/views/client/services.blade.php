@@ -25,10 +25,34 @@
         </div>
     @endif
 
+    @if (! empty($recentRejectedSms) && $recentRejectedSms->isNotEmpty())
+        <div class="mb-6 rounded-2xl border border-error/40 bg-error/10 px-5 py-4 text-xs text-error space-y-2">
+            <div class="flex items-center gap-2 font-semibold text-sm">
+                <i class="las la-exclamation-triangle text-lg shrink-0"></i>
+                <span>{{ $recentRejectedSms->count() }} SMS delivery failure(s) / carrier rejection(s) in the last 24 hours</span>
+            </div>
+            <ul class="space-y-1 pl-6 list-disc text-n200 dark:text-slate-200">
+                @foreach ($recentRejectedSms as $rej)
+                    <li>
+                        <strong>{{ $rej->phone_number }}</strong> ({{ $rej->sender_id ?: $txSender }} &bull; {{ $rej->status }})
+                        &mdash; {{ $rej->failure_reason ?: 'Carrier rejected delivery (check DND status or promotional 8 AM–8 PM window)' }}
+                    </li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
+
     <div class="grid grid-cols-12 gap-6 mb-6">
         <!-- Send SMS (Single, Multi-Number & CSV Bulk Upload) -->
         <div class="box col-span-12 lg:col-span-6 border border-n30">
-            <h4 class="h4 bb-dashed pb-4 mb-4">Send Bulk SMS <span class="text-sm font-normal text-n100">(₦{{ number_format($smsRate, 2) }} / 160 chars)</span></h4>
+            <div class="flex flex-wrap items-center justify-between gap-2 bb-dashed pb-4 mb-4">
+                <h4 class="h4">Send Bulk SMS <span class="text-sm font-normal text-n100">(₦{{ number_format($smsRate, 2) }} / 160 chars)</span></h4>
+                @if ($client->isAdmin())
+                    <span class="rounded-full bg-[#10B981]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#10B981]">
+                        Admin Base Rate
+                    </span>
+                @endif
+            </div>
             <form method="POST" action="{{ route('services.sms.send') }}" enctype="multipart/form-data" class="space-y-4">
                 @csrf
                 <div>

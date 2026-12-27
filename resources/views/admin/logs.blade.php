@@ -107,7 +107,7 @@
                 <span>USSD Events: <code class="font-mono font-semibold text-n200 dark:text-white">{{ url('/ussd/events') }}</code></span>
                 <span>SMS DLR: <code class="font-mono font-semibold text-n200 dark:text-white">{{ url('/sms/delivery-reports') }}</code></span>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
                 @if (! empty($atLive))
                     <span class="rounded-full bg-[#10B981]/15 px-3 py-1 font-semibold text-[#10B981]">
                         SMS Live &bull; Tx: {{ $atTxSender ?? 'QFOURI' }} &bull; Promo: {{ $atPromoSender ?? 'QFOURIPROMO' }}
@@ -117,11 +117,32 @@
                         SMS Dry-Run Active (AT_DRY_RUN=true or missing AT keys)
                     </span>
                 @endif
+                @if (($smsDlrCount ?? 0) > 0)
+                    <span class="rounded-full bg-[#10B981]/15 px-3 py-1 font-semibold text-[#10B981]">
+                        DLR Reports: {{ $smsDlrCount }}
+                    </span>
+                @else
+                    <span class="rounded-full bg-[#F59E0B]/15 px-3 py-1 font-semibold text-[#B45309] dark:text-[#FBBF24]">
+                        No SMS DLR Webhooks Received Yet
+                    </span>
+                @endif
+                @if (($recentSmsRejected ?? 0) > 0)
+                    <a href="{{ route('admin.logs', ['tab' => 'sms']) }}" class="rounded-full bg-error/15 px-3 py-1 font-semibold text-error hover:opacity-80">
+                        24h SMS Rejected/Failed: {{ $recentSmsRejected }}
+                    </a>
+                @endif
                 <a href="{{ route('admin.logs', ['tab' => 'reconcile']) }}" class="btn-secondary py-1 px-3 text-xs">
                     <i class="las la-balance-scale"></i> Verify Against AT CSV
                 </a>
             </div>
         </div>
+        @if (($smsDlrCount ?? 0) === 0)
+            <p class="text-[11px] text-[#B45309] dark:text-[#FBBF24]">
+                To receive asynchronous carrier rejections (such as <code>Rejected</code> due to MTN DND or off-window Promo traffic), save
+                <code class="font-mono font-semibold">{{ url('/sms/delivery-reports') }}</code>
+                under <strong>Africa's Talking &rarr; SMS &rarr; Callback URLs &rarr; Delivery Reports</strong>.
+            </p>
+        @endif
         @if (empty($atLive))
             <p class="text-[11px] text-[#B45309] dark:text-[#FBBF24]">
                 Outbound SMS/Airtime requests are currently simulated locally and will not reach Africa's Talking until <code>AT_USERNAME</code>, <code>AT_API_KEY</code>, and <code>AT_DRY_RUN=false</code> are configured in <code>.env</code> (Senders configured: <strong>{{ $atTxSender ?? 'QFOURI' }}</strong> / <strong>{{ $atPromoSender ?? 'QFOURIPROMO' }}</strong>).

@@ -317,11 +317,12 @@
                             <span class="flex items-center gap-2"><i class="las la-check-circle text-[#10B981] text-lg"></i> T2 / 9mobile <span class="text-xs text-slate-500">(20s)</span></span>
                             <span class="font-bold">₦18.00</span>
                         </li>
-                        <li class="flex items-center gap-2 pt-2 border-t border-[#D1D5DB]/50 dark:border-white/10 text-xs text-slate-600 dark:text-slate-300">
-                            <i class="las la-tools text-[#0878F8] text-base"></i> Maintenance: ₦159,500 / month
+                        <li class="flex items-center justify-between gap-2 pt-2 border-t border-[#D1D5DB]/50 dark:border-white/10 text-xs text-slate-600 dark:text-slate-300">
+                            <span class="flex items-center gap-2"><i class="las la-sms text-[#0878F8] text-base"></i> Bulk SMS <span class="text-[11px] text-slate-500">(160 chars)</span></span>
+                            <span class="font-bold">₦{{ number_format(\App\Models\Client::defaultCustomerSmsPrice(), 2) }}</span>
                         </li>
                         <li class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                            <i class="las la-sms text-[#0878F8] text-base"></i> Bulk SMS &amp; Airtime Included
+                            <i class="las la-tools text-[#0878F8] text-base"></i> Maintenance: ₦159,500 / month
                         </li>
                     </ul>
                 </div>
@@ -362,7 +363,11 @@
                             <span class="flex items-center gap-2"><i class="las la-check-circle text-[#10B981] text-lg"></i> T2 / 9mobile <span class="text-xs text-slate-500">(20s)</span></span>
                             <span class="font-bold">₦15.75</span>
                         </li>
-                        <li class="flex items-center gap-2 pt-2 border-t border-[#D1D5DB]/50 dark:border-white/10 text-xs text-slate-600 dark:text-slate-300">
+                        <li class="flex items-center justify-between gap-2 pt-2 border-t border-[#D1D5DB]/50 dark:border-white/10 text-xs text-slate-600 dark:text-slate-300">
+                            <span class="flex items-center gap-2"><i class="las la-sms text-[#0878F8] text-base"></i> Bulk SMS <span class="text-[11px] text-slate-500">(160 chars)</span></span>
+                            <span class="font-bold">₦{{ number_format(\App\Models\Client::defaultCustomerSmsPrice(), 2) }}</span>
+                        </li>
+                        <li class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                             <i class="las la-tools text-[#0878F8] text-base"></i> Maintenance: ₦159,500 / month
                         </li>
                         <li class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
@@ -407,7 +412,11 @@
                             <span class="flex items-center gap-2"><i class="las la-check-circle text-[#10B981] text-lg"></i> T2 / 9mobile <span class="text-xs text-slate-500">(20s)</span></span>
                             <span class="font-bold">₦13.05</span>
                         </li>
-                        <li class="flex items-center gap-2 pt-2 border-t border-[#D1D5DB]/50 dark:border-white/10 text-xs text-slate-600 dark:text-slate-300">
+                        <li class="flex items-center justify-between gap-2 pt-2 border-t border-[#D1D5DB]/50 dark:border-white/10 text-xs text-slate-600 dark:text-slate-300">
+                            <span class="flex items-center gap-2"><i class="las la-sms text-[#0878F8] text-base"></i> Bulk SMS <span class="text-[11px] text-slate-500">(160 chars)</span></span>
+                            <span class="font-bold">₦{{ number_format(\App\Models\Client::defaultCustomerSmsPrice(), 2) }}</span>
+                        </li>
+                        <li class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                             <i class="las la-tools text-[#0878F8] text-base"></i> Maintenance: ₦159,500 / month
                         </li>
                         <li class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
@@ -453,6 +462,10 @@
                             <span class="font-bold">₦11.25</span>
                         </li>
                         <li class="flex items-center justify-between gap-2 pt-2 border-t border-[#D1D5DB]/50 dark:border-white/10 text-xs text-slate-600 dark:text-slate-300">
+                            <span class="flex items-center gap-2"><i class="las la-sms text-[#0878F8] text-base"></i> Bulk SMS <span class="text-[11px] text-slate-500">(160 chars)</span></span>
+                            <span class="font-bold">₦{{ number_format(\App\Models\Client::defaultCustomerSmsPrice(), 2) }}</span>
+                        </li>
+                        <li class="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
                             <span class="flex items-center gap-2"><i class="las la-tools text-[#0878F8] text-base"></i> Maintenance Fee</span>
                             <span class="font-semibold">₦159,500 / mo</span>
                         </li>
@@ -469,7 +482,7 @@
         </div>
 
         <div class="glass-pill mt-6 rounded-2xl px-6 py-4 text-center text-xs sm:text-sm text-[#1F2937] dark:text-slate-200">
-            <strong>Plan Terms &amp; Maintenance:</strong> Active USSD plans include a monthly channel maintenance fee of <strong>₦159,500</strong> (excluding VAT). MTN, Airtel, and T2 (9mobile) sessions are charged per 20-second interval; Glo sessions are charged per 120-second interval. Bulk SMS and Airtime remain billed at standard tier rates.
+            <strong>Plan Terms &amp; Maintenance:</strong> Active USSD plans include a monthly channel maintenance fee of <strong>₦159,500</strong> (excluding VAT). MTN, Airtel, and T2 (9mobile) sessions are charged per 20-second interval; Glo sessions are charged per 120-second interval. Transactional &amp; Promotional Bulk SMS is billed at <strong>₦{{ number_format(\App\Models\Client::defaultCustomerSmsPrice(), 2) }}</strong> per 160-character page across all customer plans; Airtime remains at standard tier rates.
         </div>
     </section>
 
