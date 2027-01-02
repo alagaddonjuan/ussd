@@ -241,19 +241,32 @@ class CommissionService
                 }
             }
 
-            // Cycle age & trail window check (Months 1..trailMonths full rate, post-trail stepped down)
+            // Cycle age & trail window check
+            // Default Post-Trail = 100% => Lifetime commissions while client stays active (no step-down).
             $tenureStart = $activationAt ?: $client->created_at;
             $elapsedMonths = ($tenureStart && $tenureStart->lt($end)) ? (int) floor($tenureStart->diffInMonths($end)) : 0;
             $cycleNumber = max($priorMaintCount + 1, $elapsedMonths + 1);
-            $trailFactor = $cycleNumber <= max(1, (int) $setting->sales_trail_months)
+            $isLifetimeMode = (float) $setting->sales_post_trail_factor >= 100.0;
+            $trailFactor = ($isLifetimeMode || $cycleNumber <= max(1, (int) $setting->sales_trail_months))
                 ? 1.0
                 : max(0.0, min(1.0, ((float) $setting->sales_post_trail_factor) / 100.0));
 
             $isMonth1Activation = $maintCollectedInPeriod > 0 && $priorMaintCount === 0;
+            $isClientActive = $client->status === 'active';
 
-            $cycleLabel = $isMonth1Activation
-                ? 'M1 Activation'
-                : ($cycleNumber <= (int) $setting->sales_trail_months ? "M{$cycleNumber} Trail" : "M{$cycleNumber} (Post-Trail)");
+            if (! $client->sales_rep_id) {
+                $cycleLabel = $isClientActive ? 'In-House (PM Pool)' : 'In-House ('.ucfirst((string) $client->status).')';
+            } elseif (! $isClientActive) {
+                $cycleLabel = 'Paused ('.ucfirst((string) $client->status).')';
+            } elseif ($isMonth1Activation) {
+                $cycleLabel = 'M1 Activation';
+            } elseif ($isLifetimeMode) {
+                $cycleLabel = "Lifetime Active (M{$cycleNumber})";
+            } elseif ($cycleNumber <= (int) $setting->sales_trail_months) {
+                $cycleLabel = "M{$cycleNumber} Trail";
+            } else {
+                $cycleLabel = "M{$cycleNumber} (Post-Trail)";
+            }
 
             $u = $ussdStats[$cid] ?? [
                 'sessions' => 0,
@@ -270,13 +283,13 @@ class CommissionService
 
             $clientGrossProfit = round($maintCollectedInPeriod + $ussdNetMargin + $smsNetMargin, 2);
 
-            // Sales Rep Commission for this client
+            // Sales Rep Commission only accrues for active assigned customers (lifetime while active)
             $salesMaintComm = 0.0;
             $salesUssdComm = 0.0;
             $salesSmsComm = 0.0;
             $salesTotalComm = 0.0;
 
-            if ($client->sales_rep_id) {
+            if ($client->sales_rep_id && $isClientActive) {
                 if ($maintCollectedInPeriod > 0) {
                     if ($isMonth1Activation) {
                         $salesMaintComm = round($maintCollectedInPeriod * ($setting->sales_month1_maintenance_pct / 100.0), 2);
@@ -534,13 +547,13 @@ class CommissionService
             [['value' => "Period: {$period['label']} ({$data['quarter_label']}) · Generated: ".now()->format('Y-m-d H:i'), 'style' => 2]],
             [],
             [['value' => 'COMPENSATION POLICY RULES (HR REFERENCE)', 'style' => 3]],
-            [['value' => 'Sales Rep Month 1 Maintenance Bonus', 'style' => 5], ['value' => "{$setting->sales_month1_maintenance_pct}% of settled Month 1 ₦159,500 fee", 'style' => 4]],
-            [['value' => "Sales Rep Trail Maintenance (M2–M{$setting->sales_trail_months})", 'style' => 5], ['value' => "{$setting->sales_recurring_maintenance_pct}% monthly while client active & paid", 'style' => 4]],
-            [['value' => 'Sales Rep USSD Net Margin Cut', 'style' => 5], ['value' => "{$setting->sales_ussd_margin_pct}% of (Client USSD Billed − AT Cost)", 'style' => 4]],
-            [['value' => 'Sales Rep Bulk SMS Cut', 'style' => 5], ['value' => "{$setting->sales_sms_margin_pct}% of Net SMS Margin (₦6.38 − ₦5.80 = ₦0.58/page)", 'style' => 4]],
-            [['value' => 'Sales Rep Post-Trail Step-Down', 'style' => 5], ['value' => "{$setting->sales_post_trail_factor}% of trail rates after Month {$setting->sales_trail_months}", 'style' => 4]],
+            [['value' => 'Sales Rep Month 1 Maintenance Bonus', 'style' => 5], ['value' => "{$setting->sales_month1_maintenance_pct}% of settled Month 1 ₦159,500 fee (active customers only)", 'style' => 4]],
+            [['value' => 'Sales Rep Lifetime Maintenance', 'style' => 5], ['value' => ($setting->sales_post_trail_factor >= 100 ? "{$setting->sales_recurring_maintenance_pct}% lifetime while client remains Active & Paid (no step-down)" : "{$setting->sales_recurring_maintenance_pct}% Months 2–{$setting->sales_trail_months}; {$setting->sales_post_trail_factor}% post-trail"), 'style' => 4]],
+            [['value' => 'Sales Rep USSD Net Margin Cut', 'style' => 5], ['value' => "{$setting->sales_ussd_margin_pct}% of (Client USSD Billed − AT Cost) while Active", 'style' => 4]],
+            [['value' => 'Sales Rep Bulk SMS Cut', 'style' => 5], ['value' => "{$setting->sales_sms_margin_pct}% of Net SMS Margin (₦6.38 − ₦5.80 = ₦0.58/page) while Active", 'style' => 4]],
+            [['value' => 'Post-Trail / Legacy Policy', 'style' => 5], ['value' => ($setting->sales_post_trail_factor >= 100 ? 'Lifetime (100%, no Post-Trail reduction). Legacy In-House clients earn ₦0 Sales Cut.' : "{$setting->sales_post_trail_factor}% of trail rates after Month {$setting->sales_trail_months}"), 'style' => 4]],
             [['value' => 'Sales Rep Quarterly Quota Bonus', 'style' => 5], ['value' => '₦'.number_format($setting->sales_quarterly_bonus, 2)." when closing >= {$setting->sales_quarterly_threshold} active clients in quarter", 'style' => 4]],
-            [['value' => 'Product Manager Platform USSD Pool', 'style' => 5], ['value' => "{$setting->pm_ussd_margin_pct}% of Total Platform USSD Net Margin", 'style' => 4]],
+            [['value' => 'Product Manager Platform USSD Pool', 'style' => 5], ['value' => "{$setting->pm_ussd_margin_pct}% of Total Platform USSD Net Margin (platform pool as-is, incl. In-House & PM deals)", 'style' => 4]],
             [['value' => 'Product Manager Maintenance Pool', 'style' => 5], ['value' => "{$setting->pm_maintenance_pct}% of Total Collected Maintenance", 'style' => 4]],
             [['value' => 'Product Manager Go-Live SLA Bonus', 'style' => 5], ['value' => '₦'.number_format($setting->pm_go_live_bonus, 2).' per newly launched live client', 'style' => 4]],
             [['value' => 'Product Manager SLA Accuracy Guardrail', 'style' => 5], ['value' => "Up to {$setting->pm_sla_penalty_pct}% variable reduction for preventable SLA breach", 'style' => 4]],

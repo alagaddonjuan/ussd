@@ -68,25 +68,31 @@
                             <td class="px-3 py-2 font-semibold">Sales Representative</td>
                             <td class="px-3 py-2">Month 1 Maintenance (₦159,500)</td>
                             <td class="px-3 py-2 font-bold">{{ $setting->sales_month1_maintenance_pct }}%</td>
-                            <td class="px-3 py-2">Paid once client goes live and Month 1 invoice settles.</td>
+                            <td class="px-3 py-2">Paid once an assigned new client goes live, is Active, and Month 1 invoice settles.</td>
                         </tr>
                         <tr>
                             <td class="px-3 py-2 font-semibold">Sales Representative</td>
-                            <td class="px-3 py-2">Recurring Maintenance (Months 2&ndash;{{ $setting->sales_trail_months }})</td>
+                            <td class="px-3 py-2">Recurring Maintenance ({{ $setting->sales_post_trail_factor >= 100 ? 'Lifetime' : 'Months 2–'.$setting->sales_trail_months }})</td>
                             <td class="px-3 py-2 font-bold">{{ $setting->sales_recurring_maintenance_pct }}%</td>
-                            <td class="px-3 py-2">Paid monthly while client stays active; steps down to {{ $setting->sales_post_trail_factor }}% after Month {{ $setting->sales_trail_months }}.</td>
+                            <td class="px-3 py-2">
+                                @if ($setting->sales_post_trail_factor >= 100)
+                                    Paid for the lifetime of the account while customer status remains Active and fee is settled (pauses automatically if suspended).
+                                @else
+                                    Paid monthly while customer stays Active; steps down to {{ $setting->sales_post_trail_factor }}% after Month {{ $setting->sales_trail_months }}.
+                                @endif
+                            </td>
                         </tr>
                         <tr>
                             <td class="px-3 py-2 font-semibold">Sales Representative</td>
                             <td class="px-3 py-2">USSD Net Margin (Client Billed &minus; AT Cost)</td>
                             <td class="px-3 py-2 font-bold">{{ $setting->sales_ussd_margin_pct }}%</td>
-                            <td class="px-3 py-2">Never calculated on unspent wallet deposits; based strictly on consumed USSD session margin.</td>
+                            <td class="px-3 py-2">Paid for active assigned customers strictly on consumed USSD session margin (never unspent wallet deposits).</td>
                         </tr>
                         <tr>
                             <td class="px-3 py-2 font-semibold">Sales Representative</td>
                             <td class="px-3 py-2">Bulk SMS Net Margin (₦6.38 − ₦5.80 = ₦0.58)</td>
                             <td class="px-3 py-2 font-bold">{{ $setting->sales_sms_margin_pct }}%</td>
-                            <td class="px-3 py-2">Calculated on SMS net profit only (never gross SMS revenue).</td>
+                            <td class="px-3 py-2">Calculated on SMS net profit only for Active assigned customers (never gross SMS revenue).</td>
                         </tr>
                         <tr>
                             <td class="px-3 py-2 font-semibold">Sales Representative</td>
@@ -192,9 +198,10 @@
         <!-- Section 4: Governance Clauses & Sign-Off -->
         <div class="rounded-2xl border border-n30 bg-primary/5 p-4 text-xs space-y-1.5">
             <h3 class="font-bold text-sm">4. HR Governance Clauses</h3>
-            <p><strong>a) House Accounts Excluded:</strong> Internal Q4 admin/demo accounts never accrue staff commission.</p>
-            <p><strong>b) Paid &amp; Reconciled Rule:</strong> Commissions trigger strictly on settled maintenance fees and actual consumed USSD session margins, never unconsumed wallet deposits or unpaid Perfex invoices.</p>
-            <p><strong>c) 30-Day Clawback:</strong> Refunds or chargebacks on Month 1 client fees reverse the corresponding activation commission in the next payroll cycle.</p>
+            <p><strong>a) House &amp; Legacy In-House Accounts Excluded from Sales:</strong> Internal Q4 admin accounts never accrue commission. Pre-staff legacy accounts (such as Modern Lottery) remain under <code>In-House</code> management by the Product Manager (₦0 Sales Rep cut).</p>
+            <p><strong>b) Active-Customer Lifetime Rule:</strong> Sales Rep commissions continue for the lifetime of assigned customers only while the account status is <code>Active</code> and invoices are settled; suspended/paused accounts accrue ₦0 Sales commission.</p>
+            <p><strong>c) Product Manager Platform Pool As-Is:</strong> The Product Manager earns strictly from the company-wide Platform Pool ({{ $setting->pm_ussd_margin_pct }}% USSD Margin, {{ $setting->pm_maintenance_pct }}% Maintenance, and Go-Live SLA bonuses), including In-House accounts and PM-handled deals—no double-stacking of Sales commissions.</p>
+            <p><strong>d) Paid &amp; Reconciled Rule &amp; 30-Day Clawback:</strong> Commissions trigger strictly on settled fees and consumed USSD margins (never unspent deposits); Month 1 refunds reverse the corresponding activation commission in the next payroll cycle.</p>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-6 pt-6 text-xs">

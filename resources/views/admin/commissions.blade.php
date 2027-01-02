@@ -168,7 +168,7 @@
                 <div>
                     <h4 class="h4">2. Sales Representatives Compensation</h4>
                     <p class="text-xs text-n100 mt-0.5">
-                        {{ $setting->sales_month1_maintenance_pct }}% M1 Maint &bull; {{ $setting->sales_recurring_maintenance_pct }}% M2–M{{ $setting->sales_trail_months }} &bull; {{ $setting->sales_ussd_margin_pct }}% USSD Margin &bull; {{ $setting->sales_sms_margin_pct }}% SMS
+                        {{ $setting->sales_month1_maintenance_pct }}% M1 Maint &bull; {{ $setting->sales_recurring_maintenance_pct }}% {{ $setting->sales_post_trail_factor >= 100 ? 'Lifetime Maint' : 'M2–M'.$setting->sales_trail_months }} &bull; {{ $setting->sales_ussd_margin_pct }}% USSD Margin &bull; {{ $setting->sales_sms_margin_pct }}% SMS (Active Only)
                     </p>
                 </div>
                 <span class="rounded-full bg-[#0878F8]/15 px-3 py-1 text-xs font-semibold text-[#0878F8] shrink-0">Sales &amp; BD</span>
@@ -495,8 +495,8 @@
                                 <input type="number" min="1" max="120" name="sales_trail_months" value="{{ $setting->sales_trail_months }}" required class="w-full rounded-xl border border-n30 bg-primary/5 px-2.5 py-2" />
                             </div>
                             <div>
-                                <label class="block mb-1 font-medium">Post-Trail (%)</label>
-                                <input type="number" step="1" min="0" max="100" name="sales_post_trail_factor" value="{{ $setting->sales_post_trail_factor }}" required class="w-full rounded-xl border border-n30 bg-primary/5 px-2.5 py-2" />
+                                <label class="block mb-1 font-medium">Post-Trail Rate (%)</label>
+                                <input type="number" step="1" min="0" max="100" name="sales_post_trail_factor" value="{{ $setting->sales_post_trail_factor }}" required title="100% = No post-trail cut (lifetime active rate)" class="w-full rounded-xl border border-n30 bg-primary/5 px-2.5 py-2" />
                             </div>
                             <div>
                                 <label class="block mb-1 font-medium">Quota Clients</label>
