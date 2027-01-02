@@ -10,6 +10,7 @@
         </div>
         <div class="flex flex-wrap gap-2">
             <form method="GET" action="{{ route('admin.clients') }}" class="flex gap-2">
+                <input type="hidden" name="view" value="{{ $view ?? 'customers' }}" />
                 <input type="text" name="q" value="{{ $search }}" placeholder="Search name, email, USSD..."
                     class="rounded-3xl border border-n30 bg-n0 px-4 py-2 text-sm min-w-[220px]" />
                 <button type="submit" class="btn-primary py-2 px-5 text-sm">Search</button>
@@ -25,6 +26,32 @@
                 </button>
             </form>
         </div>
+    </div>
+
+    <!-- Account Scope Filter Tabs (Paying Customers vs Internal Team & Managers) -->
+    @php
+        $currentView = $view ?? 'customers';
+    @endphp
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap gap-2">
+            <a href="{{ route('admin.clients', ['view' => 'customers', 'q' => $search]) }}"
+                class="{{ $currentView === 'customers' ? 'btn-primary' : 'btn-outline' }} py-2 px-4 text-xs">
+                <i class="las la-building"></i>
+                <span>Customers ({{ $customerCount ?? $clients->total() }})</span>
+            </a>
+            <a href="{{ route('admin.clients', ['view' => 'staff', 'q' => $search]) }}"
+                class="{{ $currentView === 'staff' ? 'btn-primary' : 'btn-outline' }} py-2 px-4 text-xs">
+                <i class="las la-user-shield"></i>
+                <span>Staff &amp; USSD Managers ({{ $staffCount ?? 0 }})</span>
+            </a>
+            <a href="{{ route('admin.clients', ['view' => 'all', 'q' => $search]) }}"
+                class="{{ $currentView === 'all' ? 'btn-primary' : 'btn-outline' }} py-2 px-4 text-xs">
+                <span>All Accounts ({{ $allCount ?? $clients->total() }})</span>
+            </a>
+        </div>
+        <span class="text-xs text-n100">
+            Team collaborators and Admins are excluded from customer ₦159,500 maintenance billing and commission client ledgers.
+        </span>
     </div>
 
     <!-- Perfex CRM Integration & Invoices Panel -->
@@ -129,47 +156,70 @@
                             <div class="flex flex-wrap items-center gap-2">
                                 <h5 class="h5">{{ $c->name }}</h5>
                                 @if ($c->is_admin)
-                                    <span class="rounded-full bg-secondary/10 px-2.5 py-0.5 text-xs font-medium text-secondary">Admin</span>
+                                    <span class="rounded-full bg-secondary/10 px-2.5 py-0.5 text-xs font-medium text-secondary">USSD Admin / Manager</span>
+                                @elseif (($c->account_type ?? 'client') === 'team_member')
+                                    <span class="rounded-full bg-[#6D5EF7]/15 px-2.5 py-0.5 text-xs font-medium text-[#6D5EF7]">Team Member (Staff)</span>
                                 @endif
                                 <span class="rounded-full px-2.5 py-0.5 text-xs font-medium {{ $c->status === 'active' ? 'bg-[#10B981]/15 text-[#10B981]' : 'bg-error/10 text-error' }}">
                                     {{ ucfirst($c->status) }}
                                 </span>
-                                <span class="rounded-full px-2.5 py-0.5 text-xs font-medium {{ ($c->kyc_status ?? 'unverified') === 'approved' ? 'bg-primary/15 text-primary' : 'bg-warning/15 text-warning' }}">
-                                    KYC: {{ ucfirst($c->kyc_status ?? 'unverified') }}
-                                </span>
+                                @if (! $c->isInternalAccount())
+                                    <span class="rounded-full px-2.5 py-0.5 text-xs font-medium {{ ($c->kyc_status ?? 'unverified') === 'approved' ? 'bg-primary/15 text-primary' : 'bg-warning/15 text-warning' }}">
+                                        KYC: {{ ucfirst($c->kyc_status ?? 'unverified') }}
+                                    </span>
+                                @endif
                             </div>
                             <p class="text-xs text-n100 mt-0.5">
                                 {{ $c->email }} &bull;
-                                Balance: <strong class="text-primary">₦{{ number_format((float) $c->token_balance, 2) }}</strong> &bull;
-                                Maint: ₦{{ number_format((float) ($c->monthly_maintenance_fee ?? 159500), 2) }}
-                                @if ($c->last_maintenance_billed_at)
-                                    (Last: {{ $c->last_maintenance_billed_at->format('M d') }})
-                                @endif
-                                @if ($c->perfex_client_id)
-                                    &bull; Perfex #{{ $c->perfex_client_id }}
-                                @endif
-                                @if ($c->salesRep)
-                                    &bull; Rep: <strong class="text-[#0878F8]">{{ $c->salesRep->name }}</strong>
+                                Balance: <strong class="text-primary">₦{{ number_format((float) $c->token_balance, 2) }}</strong>
+                                @if ($c->isInternalAccount())
+                                    &bull; Maint: <strong>Exempt (Internal Staff)</strong>
+                                @else
+                                    &bull; Maint: ₦{{ number_format((float) ($c->monthly_maintenance_fee ?? 159500), 2) }}
+                                    @if ($c->last_maintenance_billed_at)
+                                        (Last: {{ $c->last_maintenance_billed_at->format('M d') }})
+                                    @endif
+                                    @if ($c->perfex_client_id)
+                                        &bull; Perfex #{{ $c->perfex_client_id }}
+                                    @endif
+                                    @if ($c->salesRep)
+                                        &bull; Rep: <strong class="text-[#0878F8]">{{ $c->salesRep->name }}</strong>
+                                    @endif
                                 @endif
                             </p>
                         </div>
                     </div>
                     <div class="flex flex-wrap gap-2">
-                        @if ($c->kyc_document_path)
-                            <a href="{{ route('admin.clients.kyc.download', $c) }}" class="btn-outline py-1.5 px-3 text-xs">
-                                <i class="las la-file-download"></i> View KYC Doc
-                            </a>
+                        @if ((int) $c->id !== (int) auth()->id())
+                            <form method="POST" action="{{ route('admin.clients.toggle-admin', $c) }}"
+                                data-confirm="{{ $c->is_admin ? "Revoke USSD Admin Portal access from {$c->name}?" : "Grant full USSD Admin Portal access to {$c->name} ({$c->email})?" }}"
+                                data-confirm-title="{{ $c->is_admin ? 'Revoke Admin Access' : 'Grant USSD Manager Access' }}"
+                                data-confirm-label="{{ $c->is_admin ? 'Revoke Access' : 'Grant Admin Access' }}"
+                                data-confirm-tone="primary">
+                                @csrf
+                                <button type="submit" class="{{ $c->is_admin ? 'btn-outline' : 'btn-primary' }} py-1.5 px-3 text-xs">
+                                    <i class="las la-user-shield"></i>
+                                    <span>{{ $c->is_admin ? 'Revoke Admin Access' : 'Grant USSD Admin Access' }}</span>
+                                </button>
+                            </form>
                         @endif
-                        <a href="{{ route('admin.reports.monthly', ['client_id' => $c->id]) }}" class="btn-outline py-1.5 px-3 text-xs">
-                            <i class="las la-file-excel"></i> Monthly Report
-                        </a>
-                        <form method="POST" action="{{ route('admin.clients.perfex-invoice', $c) }}">
-                            @csrf
-                            <button type="submit" class="btn-secondary py-1.5 px-3 text-xs"
-                                title="{{ $perfexConfigured ? 'Create invoice in ' . $perfexUrl : 'Configure PERFEX_API_TOKEN in .env first' }}">
-                                <i class="las la-file-invoice"></i> Sync Perfex Invoice
-                            </button>
-                        </form>
+                        @if (! $c->isInternalAccount())
+                            @if ($c->kyc_document_path)
+                                <a href="{{ route('admin.clients.kyc.download', $c) }}" class="btn-outline py-1.5 px-3 text-xs">
+                                    <i class="las la-file-download"></i> View KYC Doc
+                                </a>
+                            @endif
+                            <a href="{{ route('admin.reports.monthly', ['client_id' => $c->id]) }}" class="btn-outline py-1.5 px-3 text-xs">
+                                <i class="las la-file-excel"></i> Monthly Report
+                            </a>
+                            <form method="POST" action="{{ route('admin.clients.perfex-invoice', $c) }}">
+                                @csrf
+                                <button type="submit" class="btn-secondary py-1.5 px-3 text-xs"
+                                    title="{{ $perfexConfigured ? 'Create invoice in ' . $perfexUrl : 'Configure PERFEX_API_TOKEN in .env first' }}">
+                                    <i class="las la-file-invoice"></i> Sync Perfex Invoice
+                                </button>
+                            </form>
+                        @endif
                         @if (! $isProtected)
                             <form method="POST" action="{{ route('admin.clients.destroy', $c) }}"
                                 data-confirm="Permanently delete {{ $c->name }} ({{ $c->email }}) and all their menus, logs, API keys, and transactions?"

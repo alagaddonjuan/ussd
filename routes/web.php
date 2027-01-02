@@ -152,6 +152,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
         Route::get('/dashboard', [AdminController::class, 'dashboard'])->name('dashboard');
         Route::get('/clients', [AdminController::class, 'clients'])->name('clients');
         Route::put('/clients/{client}', [AdminController::class, 'updateClient'])->name('clients.update');
+        Route::post('/clients/{client}/toggle-admin', [AdminController::class, 'toggleAdminAccess'])->name('clients.toggle-admin');
         Route::delete('/clients/{client}', [AdminController::class, 'destroyClient'])->name('clients.destroy');
         Route::post('/clients/bulk-delete', [AdminController::class, 'bulkDestroyClients'])->name('clients.bulk-delete');
         Route::get('/clients/{client}/kyc', [AdminController::class, 'downloadKyc'])->name('clients.kyc.download');

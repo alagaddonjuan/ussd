@@ -941,8 +941,7 @@ class MonthlyUssdReportService
 
         $period = $this->resolvePeriod($targetMonth);
 
-        $clients = Client::query()
-            ->where(fn ($q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
+        $clients = Client::billableCustomers()
             ->where('status', 'active')
             ->orderBy('id')
             ->get();

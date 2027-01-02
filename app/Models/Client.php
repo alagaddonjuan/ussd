@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -28,6 +29,7 @@ class Client extends Authenticatable
         'token_balance',
         'sender_id',
         'is_admin',
+        'account_type',
         'status',
         'pricing_tier_id',
         'sales_rep_id',
@@ -84,6 +86,26 @@ class Client extends Authenticatable
     public function isAdmin(): bool
     {
         return (bool) $this->is_admin;
+    }
+
+    public function isInternalAccount(): bool
+    {
+        return $this->isAdmin() || in_array((string) ($this->account_type ?? 'client'), ['admin', 'team_member', 'manager'], true);
+    }
+
+    public function scopeBillableCustomers(Builder $query): Builder
+    {
+        return $query
+            ->where(fn (Builder $q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
+            ->where(fn (Builder $q) => $q->whereNull('account_type')->orWhere('account_type', 'client'));
+    }
+
+    public function scopeInternalAccounts(Builder $query): Builder
+    {
+        return $query->where(function (Builder $q): void {
+            $q->where('is_admin', true)
+                ->orWhereIn('account_type', ['admin', 'team_member', 'manager']);
+        });
     }
 
     public function isActive(): bool

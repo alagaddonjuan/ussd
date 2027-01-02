@@ -1635,4 +1635,106 @@ class AdminPortalTest extends TestCase
             ->assertDontSee("Africa's Talking")
             ->assertDontSee('10%');
     }
+
+    public function test_team_members_and_managers_are_excluded_from_customer_lists_and_can_receive_ussd_admin_access(): void
+    {
+        Mail::fake();
+        \App\Models\Role::firstOrCreate(['role_name' => 'Admin']);
+
+        $admin = Client::create([
+            'name' => 'Q4 Admin',
+            'email' => 'admin-sep@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => true,
+            'account_type' => 'admin',
+            'status' => 'active',
+        ]);
+
+        $payingCustomer = Client::create([
+            'name' => 'Modern Lottery Customer',
+            'email' => 'customer-sep@q4test.ng',
+            'password' => Hash::make('Password123!'),
+            'is_admin' => false,
+            'status' => 'active',
+            'ussd_code' => '*347*102#',
+            'token_balance' => 250000.00,
+            'monthly_maintenance_fee' => 159500.00,
+            'maintenance_enabled' => true,
+        ]);
+
+        $adminRoleId = \App\Models\Role::query()->where('role_name', 'Admin')->firstOrFail()->id;
+
+        // 1. Admin invites Solomon as a non-admin Team Member first -> must NOT appear in Customer list, Commissions, or Monthly Reports
+        $this->actingAs($admin)->post('/team/invite', [
+            'name' => 'Solomon Manager',
+            'email' => 'solomon-sep@q4test.ng',
+            'role_id' => $adminRoleId,
+        ])->assertRedirect(route('team.index'));
+
+        $solomon = Client::query()->where('email', 'solomon-sep@q4test.ng')->firstOrFail();
+        $this->assertSame('team_member', $solomon->account_type);
+        $this->assertFalse((bool) $solomon->maintenance_enabled);
+        $this->assertEquals(0.00, (float) $solomon->monthly_maintenance_fee);
+
+        $customersResponse = $this->actingAs($admin)
+            ->get('/admin/clients')
+            ->assertOk()
+            ->assertSee('Modern Lottery Customer')
+            ->assertDontSee('Solomon Manager');
+
+        $customerEmails = $customersResponse->viewData('clients')->pluck('email')->all();
+        $this->assertContains('customer-sep@q4test.ng', $customerEmails);
+        $this->assertNotContains('solomon-sep@q4test.ng', $customerEmails);
+        $this->assertNotContains('admin-sep@q4test.ng', $customerEmails);
+
+        $this->actingAs($admin)
+            ->get('/admin/clients?view=staff')
+            ->assertOk()
+            ->assertSee('Solomon Manager')
+            ->assertSee('Grant USSD Admin Access')
+            ->assertDontSee('Modern Lottery Customer');
+
+        $this->actingAs($admin)
+            ->get('/admin/commissions')
+            ->assertOk()
+            ->assertSee('Modern Lottery Customer')
+            ->assertDontSee('Solomon Manager');
+
+        $this->actingAs($admin)
+            ->get('/admin/reports-monthly')
+            ->assertOk()
+            ->assertDontSee('Solomon Manager');
+
+        // 2. Grant Solomon USSD Admin Portal Access via /admin/clients/{id}/toggle-admin (non-admin blocked)
+        $this->actingAs($payingCustomer)->post("/admin/clients/{$solomon->id}/toggle-admin")->assertStatus(403);
+        $this->actingAs($admin)->post("/admin/clients/{$solomon->id}/toggle-admin")->assertSessionHas('status');
+
+        $solomon->refresh();
+        $this->assertTrue($solomon->isAdmin());
+        $this->assertSame('admin', $solomon->account_type);
+        $this->actingAs($solomon)->get('/admin/dashboard')->assertOk();
+
+        // 3. Admin can invite directly with grant_admin_access=1; regular client cannot elevate anyone
+        $this->actingAs($admin)->post('/team/invite', [
+            'name' => 'Second USSD Manager',
+            'email' => 'mgr2-sep@q4test.ng',
+            'role_id' => $adminRoleId,
+            'grant_admin_access' => '1',
+        ])->assertRedirect(route('team.index'));
+
+        $mgr2 = Client::query()->where('email', 'mgr2-sep@q4test.ng')->firstOrFail();
+        $this->assertTrue($mgr2->isAdmin());
+        $this->assertSame('admin', $mgr2->account_type);
+
+        $this->actingAs($payingCustomer)->post('/team/invite', [
+            'name' => 'Collab Guy',
+            'email' => 'collab-sep@q4test.ng',
+            'role_id' => $adminRoleId,
+            'grant_admin_access' => '1',
+        ])->assertRedirect(route('team.index'));
+
+        $collab = Client::query()->where('email', 'collab-sep@q4test.ng')->firstOrFail();
+        $this->assertFalse($collab->isAdmin());
+        $this->assertSame('team_member', $collab->account_type);
+    }
 }

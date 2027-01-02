@@ -50,10 +50,9 @@ class CommissionService
         $salesReps = $staffMembers->where('role', StaffMember::ROLE_SALES_REP)->values();
         $productManagers = $staffMembers->where('role', StaffMember::ROLE_PRODUCT_MANAGER)->values();
 
-        // Exclude house / admin accounts strictly per HR policy
-        $clients = Client::query()
+        // Exclude house, admin, and invited internal team/staff accounts strictly per HR policy
+        $clients = Client::billableCustomers()
             ->with(['pricingTier', 'salesRep', 'productManager'])
-            ->where(fn ($q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
             ->orderBy('name')
             ->get();
 

@@ -47,7 +47,7 @@ class AdminController extends Controller
 {
     public function dashboard(): View
     {
-        $totalClients = Client::query()->count();
+        $totalClients = Client::billableCustomers()->count();
         $totalSms = SmsLog::query()->count();
         $totalUssd = UssdLog::query()->count();
         $totalRevenue = (float) Transaction::query()
@@ -58,13 +58,11 @@ class AdminController extends Controller
         $ussdClientRevenue = (float) UssdLog::query()->sum('client_price');
         $ussdUpstreamCost = (float) UssdLog::query()->sum('upstream_cost');
         $ussdNetMargin = round($ussdClientRevenue - $ussdUpstreamCost, 2);
-        $activeMaintenanceMrr = (float) Client::query()
-            ->where(fn ($q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
+        $activeMaintenanceMrr = (float) Client::billableCustomers()
             ->where('status', 'active')
             ->where('maintenance_enabled', true)
             ->sum('monthly_maintenance_fee');
-        $pendingKycCount = Client::query()
-            ->where(fn ($q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
+        $pendingKycCount = Client::billableCustomers()
             ->where('kyc_status', '!=', 'approved')
             ->count();
         $recentWebhookErrors = WebhookLog::query()
@@ -135,9 +133,15 @@ class AdminController extends Controller
     public function clients(Request $request, PerfexCrmService $perfex): View
     {
         $search = trim((string) $request->query('q', ''));
+        $view = (string) $request->query('view', 'customers');
+        if (! in_array($view, ['customers', 'staff', 'all'], true)) {
+            $view = 'customers';
+        }
 
         $clients = Client::query()
             ->with(['pricingTier', 'salesRep', 'productManager'])
+            ->when($view === 'customers', fn ($q) => $q->billableCustomers())
+            ->when($view === 'staff', fn ($q) => $q->internalAccounts())
             ->when($search !== '', function ($q) use ($search): void {
                 $q->where(function ($sub) use ($search): void {
                     $sub->where('name', 'like', "%{$search}%")
@@ -148,6 +152,10 @@ class AdminController extends Controller
             ->orderByDesc('id')
             ->paginate(20);
 
+        $customerCount = Client::billableCustomers()->count();
+        $staffCount = Client::internalAccounts()->count();
+        $allCount = Client::query()->count();
+
         $tiers = PricingTier::query()->orderBy('tier_name')->get();
         $staffMembers = Schema::hasTable('staff_members')
             ? StaffMember::query()->where('is_active', true)->orderBy('name')->get()
@@ -155,7 +163,39 @@ class AdminController extends Controller
         $perfexConfigured = $perfex->isConfigured();
         $perfexUrl = rtrim((string) config('services.perfex.url'), '/');
 
-        return view('admin.clients', compact('clients', 'tiers', 'staffMembers', 'search', 'perfexConfigured', 'perfexUrl'));
+        return view('admin.clients', compact(
+            'clients',
+            'tiers',
+            'staffMembers',
+            'search',
+            'view',
+            'customerCount',
+            'staffCount',
+            'allCount',
+            'perfexConfigured',
+            'perfexUrl'
+        ));
+    }
+
+    public function toggleAdminAccess(Request $request, Client $client): RedirectResponse
+    {
+        if ((int) $client->id === (int) $request->user()?->id) {
+            return back()->withErrors(['client' => 'You cannot revoke Admin access from your own active session.']);
+        }
+
+        $makeAdmin = ! $client->isAdmin();
+        $client->update([
+            'is_admin' => $makeAdmin,
+            'account_type' => $makeAdmin ? 'admin' : 'team_member',
+            'maintenance_enabled' => false,
+            'monthly_maintenance_fee' => 0,
+            'kyc_status' => 'approved',
+        ]);
+
+        $actionLabel = $makeAdmin ? 'Granted USSD Admin Portal access' : 'Converted back to Scoped Team Member (non-admin)';
+        $this->recordAudit($request, 'client.admin_toggled', "{$actionLabel} for {$client->name} ({$client->email})", $client->id);
+
+        return back()->with('status', "{$actionLabel} for {$client->name}.");
     }
 
     public function perfexInvoices(Request $request, PerfexCrmService $perfex): JsonResponse
@@ -912,8 +952,7 @@ class AdminController extends Controller
 
     public function monthlyReports(Request $request, MonthlyUssdReportService $reports): View
     {
-        $clients = Client::query()
-            ->where(fn ($q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
+        $clients = Client::billableCustomers()
             ->orderByDesc('ussd_code')
             ->orderBy('name')
             ->get();
@@ -1381,7 +1420,7 @@ class AdminController extends Controller
 
     public function announcements(Request $request, AfricasTalkingService $at): View
     {
-        $activeCount = Client::query()->where('status', 'active')->count();
+        $activeCount = Client::billableCustomers()->where('status', 'active')->count();
         $admin = $request->user();
         $adminSmsRate = $admin->getEffectiveSmsRate();
         $customerDefaultSmsRate = Client::defaultCustomerSmsPrice();
@@ -1502,7 +1541,7 @@ class AdminController extends Controller
             'message' => ['required', 'string', 'max:5000'],
         ]);
 
-        $emails = Client::query()->where('status', 'active')->pluck('email');
+        $emails = Client::billableCustomers()->where('status', 'active')->pluck('email');
 
         foreach ($emails as $email) {
             Mail::to($email)->send(new AnnouncementMail($data['subject'], $data['message']));

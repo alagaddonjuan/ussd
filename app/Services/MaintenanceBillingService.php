@@ -24,8 +24,7 @@ class MaintenanceBillingService
     public function billDueClients(bool $forceCurrentMonth = false, bool $suspendOnShortfall = false): array
     {
         $monthStart = Carbon::now()->startOfMonth();
-        $clients = Client::query()
-            ->where(fn ($q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
+        $clients = Client::billableCustomers()
             ->where('status', 'active')
             ->where('maintenance_enabled', true)
             ->orderBy('id')
@@ -119,8 +118,7 @@ class MaintenanceBillingService
     public function sendUpcomingReminders(bool $forceCurrentMonth = false): int
     {
         $monthStart = Carbon::now()->startOfMonth();
-        $clients = Client::query()
-            ->where(fn ($q) => $q->where('is_admin', false)->orWhereNull('is_admin'))
+        $clients = Client::billableCustomers()
             ->where('status', 'active')
             ->where('maintenance_enabled', true)
             ->orderBy('id')

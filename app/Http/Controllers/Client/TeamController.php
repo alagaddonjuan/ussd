@@ -54,6 +54,7 @@ class TeamController extends Controller
             'email' => ['required', 'email', 'max:255'],
             'role_id' => ['required', 'integer', 'exists:roles,id'],
             'team_name' => ['nullable', 'string', 'max:255'],
+            'grant_admin_access' => ['nullable', 'boolean'],
         ]);
 
         $owner = $request->user();
@@ -63,10 +64,11 @@ class TeamController extends Controller
             return back()->withErrors(['email' => 'You cannot invite your own account.']);
         }
 
+        $grantAdmin = $owner->isAdmin() && (bool) ($data['grant_admin_access'] ?? false);
         $teamNameInput = trim((string) ($data['team_name'] ?? ''));
         $tempPassword = null;
 
-        $team = DB::transaction(function () use ($owner, $data, $inviteEmail, $teamNameInput, &$tempPassword): Team {
+        $team = DB::transaction(function () use ($owner, $data, $inviteEmail, $teamNameInput, $grantAdmin, &$tempPassword): Team {
             $team = Team::firstOrCreate(
                 ['client_id' => $owner->id],
                 ['team_name' => $teamNameInput !== '' ? $teamNameInput : "{$owner->name} Team", 'created_at' => now()]
@@ -81,8 +83,19 @@ class TeamController extends Controller
                     'email' => $inviteEmail,
                     'password' => Hash::make($tempPassword),
                     'token_balance' => 0,
-                    'is_admin' => false,
+                    'is_admin' => $grantAdmin,
+                    'account_type' => $grantAdmin ? 'admin' : 'team_member',
+                    'maintenance_enabled' => false,
+                    'monthly_maintenance_fee' => 0,
+                    'kyc_status' => 'approved',
                     'status' => 'active',
+                ]);
+            } elseif ($grantAdmin && ! $invitedClient->isAdmin()) {
+                $invitedClient->update([
+                    'is_admin' => true,
+                    'account_type' => 'admin',
+                    'maintenance_enabled' => false,
+                    'monthly_maintenance_fee' => 0,
                 ]);
             }
 

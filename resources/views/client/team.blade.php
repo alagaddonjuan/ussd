@@ -90,6 +90,17 @@
                         @endforeach
                     </select>
                 </div>
+                @if ($client->isAdmin())
+                    <div class="rounded-2xl border border-[#6D5EF7]/30 bg-[#6D5EF7]/5 p-3">
+                        <label class="flex items-start gap-2.5 text-xs cursor-pointer">
+                            <input type="checkbox" name="grant_admin_access" value="1" class="mt-0.5 shrink-0" />
+                            <span>
+                                <strong class="block text-[#6D5EF7]">Grant USSD Admin Portal Access (Manager)</strong>
+                                <span class="text-n100">Allows this manager to oversee USSD menus, clients, and logs under Admin Portal, while staying excluded from customer billing.</span>
+                            </span>
+                        </label>
+                    </div>
+                @endif
                 <button type="submit" class="btn-primary w-full justify-center">Send Invitation</button>
             </form>
         </div>
