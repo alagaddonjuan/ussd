@@ -281,7 +281,7 @@ class AdminController extends Controller
                 DB::table('team_members')->where('client_id', $clientId)->delete();
             }
 
-            foreach (['api_request_logs', 'api_keys', 'ussd_logs', 'sms_logs', 'airtime_logs', 'transactions', 'passkey_credentials'] as $childTable) {
+            foreach (['api_request_logs', 'api_keys', 'ussd_logs', 'sms_logs', 'airtime_logs', 'maintenance_payments', 'transactions', 'passkey_credentials'] as $childTable) {
                 if (Schema::hasTable($childTable)) {
                     DB::table($childTable)->where('client_id', $clientId)->delete();
                 }

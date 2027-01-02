@@ -64,10 +64,15 @@ return new class extends Migration
             ]);
         }
 
+        // Clean up any partial table left behind if a prior failed migration interrupted before commission_payouts was created
+        if (Schema::hasTable('maintenance_payments') && ! Schema::hasTable('commission_payouts')) {
+            Schema::dropIfExists('maintenance_payments');
+        }
+
         if (! Schema::hasTable('maintenance_payments')) {
             Schema::create('maintenance_payments', function (Blueprint $table) {
-                $table->id();
-                $table->foreignId('client_id')->constrained('clients')->cascadeOnDelete();
+                $table->increments('id');
+                $table->unsignedInteger('client_id');
                 $table->string('period_month', 16)->index(); // YYYY-MM
                 $table->decimal('amount', 12, 2);
                 $table->string('source', 32)->default('perfex'); // perfex | transfer
@@ -76,6 +81,8 @@ return new class extends Migration
                 $table->unsignedBigInteger('recorded_by')->nullable();
                 $table->text('notes')->nullable();
                 $table->timestamps();
+
+                $table->foreign('client_id')->references('id')->on('clients')->cascadeOnDelete();
             });
         }
 
