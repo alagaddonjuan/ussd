@@ -184,6 +184,18 @@ Route::middleware(['auth', 'active.client'])->group(function () {
         Route::post('/reports-monthly/email', [AdminController::class, 'emailMonthlyReport'])->name('reports.monthly.email');
         Route::get('/reports/{type}', [AdminController::class, 'exportCsv'])->name('reports.export');
 
+        Route::get('/commissions', [AdminController::class, 'commissions'])->name('commissions');
+        Route::get('/commissions/hr-brief', [AdminController::class, 'commissionsHrBrief'])->name('commissions.hr-brief');
+        Route::get('/commissions/export', [AdminController::class, 'exportCommissions'])->name('commissions.export');
+        Route::post('/commissions/settings', [AdminController::class, 'updateCommissionSettings'])->name('commissions.settings.update');
+        Route::post('/commissions/staff', [AdminController::class, 'storeStaffMember'])->name('commissions.staff.store');
+        Route::put('/commissions/staff/{staffMember}', [AdminController::class, 'updateStaffMember'])->name('commissions.staff.update');
+        Route::delete('/commissions/staff/{staffMember}', [AdminController::class, 'destroyStaffMember'])->name('commissions.staff.destroy');
+        Route::post('/commissions/assign-clients', [AdminController::class, 'assignCommissionClient'])->name('commissions.assign-clients');
+        Route::post('/commissions/maintenance-payment', [AdminController::class, 'storeMaintenancePayment'])->name('commissions.maintenance.store');
+        Route::post('/commissions/payouts', [AdminController::class, 'approveCommissionPayout'])->name('commissions.payouts.store');
+        Route::post('/commissions/payouts/{payout}/mark-paid', [AdminController::class, 'markCommissionPayoutPaid'])->name('commissions.payouts.paid');
+
         Route::get('/ussd-menus', [AdminController::class, 'ussdMenus'])->name('ussd-menus');
         Route::delete('/ussd-menus-archived', [AdminController::class, 'bulkDestroyArchivedUssdMenus'])->name('ussd-menus.destroy-archived');
         Route::delete('/ussd-menus/{menu}', [AdminController::class, 'destroyUssdMenu'])->name('ussd-menus.destroy');

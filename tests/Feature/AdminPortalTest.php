@@ -1229,6 +1229,8 @@ class AdminPortalTest extends TestCase
 
     public function test_monthly_report_includes_logged_at_dates_nonzero_cost_fallback_reconciled_charges_and_all_dates(): void
     {
+        $this->travelTo(now()->startOfMonth()->addDays(20));
+
         $tier = PricingTier::create([
             'tier_name' => 'Basic',
             'description' => '4x rate',

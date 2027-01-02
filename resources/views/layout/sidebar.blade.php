@@ -137,6 +137,12 @@
                                 </a>
                             </li>
                             <li class="menu-li">
+                                <a href="{{ route('admin.commissions') }}" class="menu-link {{ request()->routeIs('admin.commissions*') ? 'active' : '' }}">
+                                    <i class="las la-user-tie"></i>
+                                    <span>Staff Commissions &amp; HR</span>
+                                </a>
+                            </li>
+                            <li class="menu-li">
                                 <a href="{{ route('admin.announcements') }}" class="menu-link {{ request()->routeIs('admin.announcements') ? 'active' : '' }}">
                                     <i class="las la-bullhorn"></i>
                                     <span>Direct SMS &amp; Broadcast</span>

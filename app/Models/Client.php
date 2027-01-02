@@ -30,6 +30,9 @@ class Client extends Authenticatable
         'is_admin',
         'status',
         'pricing_tier_id',
+        'sales_rep_id',
+        'product_manager_id',
+        'go_live_at',
         'low_balance_threshold',
         'low_balance_notified_at',
         'monthly_maintenance_fee',
@@ -57,11 +60,14 @@ class Client extends Authenticatable
             'is_2fa_enabled' => 'boolean',
             'is_admin' => 'boolean',
             'maintenance_enabled' => 'boolean',
+            'sales_rep_id' => 'integer',
+            'product_manager_id' => 'integer',
             'perfex_client_id' => 'integer',
             'token_balance' => 'float',
             'low_balance_threshold' => 'float',
             'monthly_maintenance_fee' => 'float',
             'created_at' => 'datetime',
+            'go_live_at' => 'datetime',
             'kyc_submitted_at' => 'datetime',
             'low_balance_notified_at' => 'datetime',
             'last_maintenance_billed_at' => 'datetime',
@@ -88,6 +94,21 @@ class Client extends Authenticatable
     public function pricingTier(): BelongsTo
     {
         return $this->belongsTo(PricingTier::class, 'pricing_tier_id');
+    }
+
+    public function salesRep(): BelongsTo
+    {
+        return $this->belongsTo(StaffMember::class, 'sales_rep_id');
+    }
+
+    public function productManager(): BelongsTo
+    {
+        return $this->belongsTo(StaffMember::class, 'product_manager_id');
+    }
+
+    public function maintenancePayments(): HasMany
+    {
+        return $this->hasMany(MaintenancePayment::class, 'client_id');
     }
 
     public function apiKeys(): HasMany

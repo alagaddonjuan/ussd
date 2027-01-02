@@ -138,6 +138,13 @@ class PortalViewsTest extends TestCase
         $this->actingAs($admin)->get('/admin/logs?tab=audit')->assertOk();
         $this->actingAs($admin)->get('/admin/ussd-menus')->assertOk();
         $this->actingAs($admin)->get('/admin/reports-monthly')->assertOk();
+        $this->actingAs($admin)->get('/admin/commissions')
+            ->assertOk()
+            ->assertSee('Product Manager Compensation')
+            ->assertSee('Sales Representatives Compensation');
+        $this->actingAs($admin)->get('/admin/commissions/hr-brief')
+            ->assertOk()
+            ->assertSee('HR Governance Clauses');
         $this->actingAs($admin)->get('/admin/announcements')
             ->assertOk()
             ->assertSee('Admin Direct SMS Dispatch')

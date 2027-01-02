@@ -148,6 +148,9 @@
                                 @if ($c->perfex_client_id)
                                     &bull; Perfex #{{ $c->perfex_client_id }}
                                 @endif
+                                @if ($c->salesRep)
+                                    &bull; Rep: <strong class="text-[#0878F8]">{{ $c->salesRep->name }}</strong>
+                                @endif
                             </p>
                         </div>
                     </div>
@@ -234,6 +237,14 @@
                                 <input type="checkbox" name="maintenance_enabled" value="1" @checked($c->maintenance_enabled ?? true) />
                                 <span>Monthly Maint. Active</span>
                             </label>
+                            <select name="sales_rep_id" class="rounded-xl border border-n30 bg-primary/5 px-2.5 py-1.5 text-xs" title="Assigned Sales Representative">
+                                <option value="">No Sales Rep</option>
+                                @foreach (($staffMembers ?? collect())->where('role', 'sales_rep') as $sr)
+                                    <option value="{{ $sr->id }}" @selected($c->sales_rep_id == $sr->id)>Rep: {{ $sr->name }}</option>
+                                @endforeach
+                            </select>
+                            <input type="date" name="go_live_at" value="{{ optional($c->go_live_at)->format('Y-m-d') }}" title="Go-Live Date (M1 Activation & PM Bonus)"
+                                class="rounded-xl border border-n30 bg-primary/5 px-2.5 py-1.5 text-xs" />
                             <input type="number" min="1" name="perfex_client_id" value="{{ $c->perfex_client_id }}" placeholder="Perfex ID"
                                 class="w-24 rounded-xl border border-n30 bg-primary/5 px-2.5 py-1.5 text-xs" />
                             <input type="text" name="kyc_notes" value="{{ $c->kyc_notes }}" placeholder="KYC note (CAC / ID ref)"

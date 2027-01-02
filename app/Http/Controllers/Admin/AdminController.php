@@ -7,16 +7,21 @@ use App\Mail\AnnouncementMail;
 use App\Models\AdminAuditLog;
 use App\Models\AirtimeLog;
 use App\Models\Client;
+use App\Models\CommissionPayout;
+use App\Models\CommissionSetting;
+use App\Models\MaintenancePayment;
 use App\Models\PricingTier;
 use App\Models\ScheduledSms;
 use App\Models\ServicePrice;
 use App\Models\SmsLog;
+use App\Models\StaffMember;
 use App\Models\Transaction;
 use App\Models\UssdLog;
 use App\Models\UssdMenu;
 use App\Models\UssdPricing;
 use App\Models\WebhookLog;
 use App\Services\AfricasTalkingService;
+use App\Services\CommissionService;
 use App\Services\MaintenanceBillingService;
 use App\Services\MonthlyUssdReportService;
 use App\Services\PerfexCrmService;
@@ -132,7 +137,7 @@ class AdminController extends Controller
         $search = trim((string) $request->query('q', ''));
 
         $clients = Client::query()
-            ->with('pricingTier')
+            ->with(['pricingTier', 'salesRep', 'productManager'])
             ->when($search !== '', function ($q) use ($search): void {
                 $q->where(function ($sub) use ($search): void {
                     $sub->where('name', 'like', "%{$search}%")
@@ -144,10 +149,13 @@ class AdminController extends Controller
             ->paginate(20);
 
         $tiers = PricingTier::query()->orderBy('tier_name')->get();
+        $staffMembers = Schema::hasTable('staff_members')
+            ? StaffMember::query()->where('is_active', true)->orderBy('name')->get()
+            : collect();
         $perfexConfigured = $perfex->isConfigured();
         $perfexUrl = rtrim((string) config('services.perfex.url'), '/');
 
-        return view('admin.clients', compact('clients', 'tiers', 'search', 'perfexConfigured', 'perfexUrl'));
+        return view('admin.clients', compact('clients', 'tiers', 'staffMembers', 'search', 'perfexConfigured', 'perfexUrl'));
     }
 
     public function perfexInvoices(Request $request, PerfexCrmService $perfex): JsonResponse
@@ -307,6 +315,9 @@ class AdminController extends Controller
             'kyc_status' => ['nullable', 'in:unverified,pending,approved,rejected'],
             'kyc_notes' => ['nullable', 'string', 'max:1000'],
             'perfex_client_id' => ['nullable', 'integer', 'min:1'],
+            'sales_rep_id' => ['nullable', 'integer', 'exists:staff_members,id'],
+            'product_manager_id' => ['nullable', 'integer', 'exists:staff_members,id'],
+            'go_live_at' => ['nullable', 'date'],
         ]);
 
         $updates = [
@@ -316,6 +327,16 @@ class AdminController extends Controller
             'pricing_tier_id' => array_key_exists('pricing_tier_id', $data) ? ($data['pricing_tier_id'] ?: null) : $client->pricing_tier_id,
             'is_admin' => (bool) ($data['is_admin'] ?? $client->is_admin),
         ];
+
+        if (array_key_exists('sales_rep_id', $data)) {
+            $updates['sales_rep_id'] = $data['sales_rep_id'] ?: null;
+        }
+        if (array_key_exists('product_manager_id', $data)) {
+            $updates['product_manager_id'] = $data['product_manager_id'] ?: null;
+        }
+        if (array_key_exists('go_live_at', $data)) {
+            $updates['go_live_at'] = $data['go_live_at'] ? Carbon::parse((string) $data['go_live_at']) : null;
+        }
 
         if (array_key_exists('monthly_maintenance_fee', $data) && $data['monthly_maintenance_fee'] !== null) {
             $updates['monthly_maintenance_fee'] = round((float) $data['monthly_maintenance_fee'], 2);
@@ -1503,6 +1524,298 @@ class AdminController extends Controller
 
         return redirect()->route('admin.logs', ['tab' => 'sms'])
             ->with('status', "Scheduled SMS queue processed: {$summary['processed']} campaign(s), {$summary['sent']} sent, {$summary['failed']} failed.");
+    }
+
+    public function commissions(Request $request, CommissionService $commissions): View
+    {
+        $data = $commissions->calculateForPeriod(
+            $request->query('month'),
+            $request->query('date_from'),
+            $request->query('date_to')
+        );
+
+        return view('admin.commissions', $data);
+    }
+
+    public function commissionsHrBrief(Request $request, CommissionService $commissions): View
+    {
+        $data = $commissions->calculateForPeriod(
+            $request->query('month'),
+            $request->query('date_from'),
+            $request->query('date_to')
+        );
+
+        return view('admin.commissions-hr-brief', $data);
+    }
+
+    public function exportCommissions(Request $request, CommissionService $commissions): BinaryFileResponse|StreamedResponse
+    {
+        $format = strtolower((string) $request->query('format', 'xlsx'));
+        $month = $request->query('month');
+        $dateFrom = $request->query('date_from');
+        $dateTo = $request->query('date_to');
+
+        if ($format === 'csv') {
+            return $commissions->downloadCsvReport($month, $dateFrom, $dateTo);
+        }
+
+        return $commissions->downloadExcelReport($month, $dateFrom, $dateTo);
+    }
+
+    public function updateCommissionSettings(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'sales_month1_maintenance_pct' => ['required', 'numeric', 'min:0', 'max:100'],
+            'sales_recurring_maintenance_pct' => ['required', 'numeric', 'min:0', 'max:100'],
+            'sales_ussd_margin_pct' => ['required', 'numeric', 'min:0', 'max:100'],
+            'sales_sms_margin_pct' => ['required', 'numeric', 'min:0', 'max:100'],
+            'sales_trail_months' => ['required', 'integer', 'min:1', 'max:120'],
+            'sales_post_trail_factor' => ['required', 'numeric', 'min:0', 'max:100'],
+            'sales_quarterly_threshold' => ['required', 'integer', 'min:1', 'max:100'],
+            'sales_quarterly_bonus' => ['required', 'numeric', 'min:0', 'max:10000000'],
+            'pm_ussd_margin_pct' => ['required', 'numeric', 'min:0', 'max:100'],
+            'pm_maintenance_pct' => ['required', 'numeric', 'min:0', 'max:100'],
+            'pm_sms_margin_pct' => ['required', 'numeric', 'min:0', 'max:100'],
+            'pm_go_live_bonus' => ['required', 'numeric', 'min:0', 'max:10000000'],
+            'pm_sla_penalty_pct' => ['required', 'numeric', 'min:0', 'max:100'],
+            'only_reconciled_ussd' => ['nullable', 'boolean'],
+        ]);
+
+        $setting = CommissionSetting::current();
+        $setting->update([
+            'sales_month1_maintenance_pct' => round((float) $data['sales_month1_maintenance_pct'], 2),
+            'sales_recurring_maintenance_pct' => round((float) $data['sales_recurring_maintenance_pct'], 2),
+            'sales_ussd_margin_pct' => round((float) $data['sales_ussd_margin_pct'], 2),
+            'sales_sms_margin_pct' => round((float) $data['sales_sms_margin_pct'], 2),
+            'sales_trail_months' => (int) $data['sales_trail_months'],
+            'sales_post_trail_factor' => round((float) $data['sales_post_trail_factor'], 2),
+            'sales_quarterly_threshold' => (int) $data['sales_quarterly_threshold'],
+            'sales_quarterly_bonus' => round((float) $data['sales_quarterly_bonus'], 2),
+            'pm_ussd_margin_pct' => round((float) $data['pm_ussd_margin_pct'], 2),
+            'pm_maintenance_pct' => round((float) $data['pm_maintenance_pct'], 2),
+            'pm_sms_margin_pct' => round((float) $data['pm_sms_margin_pct'], 2),
+            'pm_go_live_bonus' => round((float) $data['pm_go_live_bonus'], 2),
+            'pm_sla_penalty_pct' => round((float) $data['pm_sla_penalty_pct'], 2),
+            'only_reconciled_ussd' => (bool) ($data['only_reconciled_ussd'] ?? false),
+            'updated_by' => $request->user()?->id,
+        ]);
+
+        $this->recordAudit($request, 'commissions.settings_updated', 'Updated HR staff commission rules & percentages');
+
+        return back()->with('status', 'Updated Staff & Product Manager commission policy rates.');
+    }
+
+    public function storeStaffMember(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['nullable', 'email', 'max:255'],
+            'phone' => ['nullable', 'string', 'max:60'],
+            'role' => ['required', 'in:sales_rep,product_manager'],
+            'base_salary' => ['nullable', 'numeric', 'min:0', 'max:50000000'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $staff = StaffMember::create([
+            'name' => trim($data['name']),
+            'email' => $data['email'] ?? null,
+            'phone' => $data['phone'] ?? null,
+            'role' => $data['role'],
+            'base_salary' => round((float) ($data['base_salary'] ?? 0), 2),
+            'is_active' => true,
+            'notes' => $data['notes'] ?? null,
+        ]);
+
+        $this->recordAudit($request, 'commissions.staff_created', "Added staff member {$staff->name} ({$staff->roleLabel()})");
+
+        return back()->with('status', "Added {$staff->name} ({$staff->roleLabel()}) to HR commission roster.");
+    }
+
+    public function updateStaffMember(Request $request, StaffMember $staffMember): RedirectResponse
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['nullable', 'email', 'max:255'],
+            'phone' => ['nullable', 'string', 'max:60'],
+            'role' => ['required', 'in:sales_rep,product_manager'],
+            'base_salary' => ['nullable', 'numeric', 'min:0', 'max:50000000'],
+            'is_active' => ['nullable', 'boolean'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $staffMember->update([
+            'name' => trim($data['name']),
+            'email' => $data['email'] ?? null,
+            'phone' => $data['phone'] ?? null,
+            'role' => $data['role'],
+            'base_salary' => round((float) ($data['base_salary'] ?? 0), 2),
+            'is_active' => $request->has('is_active_present') ? (bool) ($data['is_active'] ?? false) : (bool) ($data['is_active'] ?? $staffMember->is_active),
+            'notes' => $data['notes'] ?? null,
+        ]);
+
+        $this->recordAudit($request, 'commissions.staff_updated', "Updated staff member {$staffMember->name} ({$staffMember->roleLabel()})");
+
+        return back()->with('status', "Updated staff profile for {$staffMember->name}.");
+    }
+
+    public function destroyStaffMember(Request $request, StaffMember $staffMember): RedirectResponse
+    {
+        $name = $staffMember->name;
+        Client::query()->where('sales_rep_id', $staffMember->id)->update(['sales_rep_id' => null]);
+        Client::query()->where('product_manager_id', $staffMember->id)->update(['product_manager_id' => null]);
+        $staffMember->delete();
+
+        $this->recordAudit($request, 'commissions.staff_deleted', "Removed staff member {$name}");
+
+        return back()->with('status', "Removed {$name} from staff commission roster.");
+    }
+
+    public function assignCommissionClient(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'client_id' => ['required', 'integer', 'exists:clients,id'],
+            'sales_rep_id' => ['nullable', 'integer', 'exists:staff_members,id'],
+            'product_manager_id' => ['nullable', 'integer', 'exists:staff_members,id'],
+            'go_live_at' => ['nullable', 'date'],
+        ]);
+
+        $client = Client::query()->findOrFail($data['client_id']);
+        $client->update([
+            'sales_rep_id' => $request->has('sales_rep_id') ? (($data['sales_rep_id'] ?? null) ?: null) : $client->sales_rep_id,
+            'product_manager_id' => $request->has('product_manager_id') ? (($data['product_manager_id'] ?? null) ?: null) : $client->product_manager_id,
+            'go_live_at' => $request->has('go_live_at')
+                ? (! empty($data['go_live_at']) ? Carbon::parse((string) $data['go_live_at']) : null)
+                : $client->go_live_at,
+        ]);
+
+        $this->recordAudit(
+            $request,
+            'commissions.client_assigned',
+            "Assigned {$client->name} to sales_rep_id=".($client->sales_rep_id ?: 'none').', pm_id='.($client->product_manager_id ?: 'pool'),
+            $client->id
+        );
+
+        return back()->with('status', "Updated staff attribution for {$client->name}.");
+    }
+
+    public function storeMaintenancePayment(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'client_id' => ['required', 'integer', 'exists:clients,id'],
+            'period_month' => ['required', 'regex:/^\d{4}-\d{2}$/'],
+            'amount' => ['required', 'numeric', 'min:1', 'max:50000000'],
+            'source' => ['required', 'in:perfex,transfer'],
+            'reference' => ['nullable', 'string', 'max:120'],
+            'paid_at' => ['nullable', 'date'],
+            'notes' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $client = Client::query()->findOrFail($data['client_id']);
+        $paidAt = ! empty($data['paid_at'])
+            ? Carbon::parse((string) $data['paid_at'])
+            : Carbon::createFromFormat('Y-m-d H:i:s', "{$data['period_month']}-15 12:00:00");
+
+        MaintenancePayment::create([
+            'client_id' => $client->id,
+            'period_month' => $data['period_month'],
+            'amount' => round((float) $data['amount'], 2),
+            'source' => $data['source'],
+            'reference' => ($data['reference'] ?? null) ?: null,
+            'paid_at' => $paidAt,
+            'recorded_by' => $request->user()?->id,
+            'notes' => ($data['notes'] ?? null) ?: null,
+        ]);
+
+        $this->recordAudit(
+            $request,
+            'commissions.maintenance_recorded',
+            "Recorded settled {$data['source']} maintenance payment of ₦".number_format((float) $data['amount'], 2)." for {$client->name} ({$data['period_month']})",
+            $client->id
+        );
+
+        return back()->with('status', "Recorded settled maintenance fee (₦".number_format((float) $data['amount'], 2).") for {$client->name}.");
+    }
+
+    public function approveCommissionPayout(Request $request, CommissionService $commissions): RedirectResponse
+    {
+        $data = $request->validate([
+            'month' => ['nullable', 'string', 'max:20'],
+            'staff_member_id' => ['nullable', 'integer', 'exists:staff_members,id'],
+            'apply_sla_penalty' => ['nullable', 'boolean'],
+            'reference_note' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $calc = $commissions->calculateForPeriod($data['month'] ?? null);
+        $periodMonth = $calc['period']['month'];
+        $applyPenalty = (bool) ($data['apply_sla_penalty'] ?? false);
+        $targetStaffId = ! empty($data['staff_member_id']) ? (int) $data['staff_member_id'] : null;
+
+        $rows = array_merge($calc['pm_summaries'], $calc['sales_summaries']);
+        $saved = 0;
+
+        foreach ($rows as $row) {
+            if (empty($row['staff_id'])) {
+                continue;
+            }
+            if ($targetStaffId !== null && (int) $row['staff_id'] !== $targetStaffId) {
+                continue;
+            }
+
+            $slaDeduction = ($applyPenalty && $row['role'] === StaffMember::ROLE_PRODUCT_MANAGER)
+                ? (float) ($row['potential_sla_deduction'] ?? 0)
+                : 0.0;
+            $totalPayout = max(0.0, round($row['base_salary'] + $row['total_commission'] - $slaDeduction, 2));
+
+            CommissionPayout::updateOrCreate(
+                [
+                    'period_month' => $periodMonth,
+                    'staff_member_id' => $row['staff_id'],
+                ],
+                [
+                    'role' => $row['role'],
+                    'staff_name' => $row['name'],
+                    'base_salary' => $row['base_salary'],
+                    'maintenance_commission' => $row['maintenance_commission'],
+                    'ussd_commission' => $row['ussd_commission'],
+                    'sms_commission' => $row['sms_commission'],
+                    'bonus_amount' => $row['bonus_amount'],
+                    'sla_deduction' => $slaDeduction,
+                    'total_payout' => $totalPayout,
+                    'active_clients_count' => $row['active_clients_count'],
+                    'q4_retained_profit' => round($row['q4_retained_profit'] + $slaDeduction, 2),
+                    'status' => 'approved',
+                    'calculation_snapshot' => [
+                        'period_label' => $calc['period']['label'],
+                        'rates' => $calc['setting']->toArray(),
+                        'clients' => $row['clients'],
+                    ],
+                    'reference_note' => (($data['reference_note'] ?? null) ?: null) ?: ($slaDeduction > 0 ? 'SLA guardrail applied' : null),
+                    'approved_by' => $request->user()?->id,
+                    'approved_at' => now(),
+                ]
+            );
+            $saved++;
+        }
+
+        if ($saved === 0) {
+            return back()->withErrors(['commissions' => 'Add at least one Staff Member (Sales Rep or Product Manager) before approving HR statements.']);
+        }
+
+        $this->recordAudit($request, 'commissions.hr_approved', "Approved {$saved} HR commission payout record(s) for {$periodMonth}");
+
+        return back()->with('status', "Locked & approved {$saved} HR commission statement(s) for {$calc['period']['label']}.");
+    }
+
+    public function markCommissionPayoutPaid(Request $request, CommissionPayout $payout): RedirectResponse
+    {
+        $payout->update([
+            'status' => 'paid',
+            'paid_at' => now(),
+        ]);
+
+        $this->recordAudit($request, 'commissions.hr_paid', "Marked HR commission payout #{$payout->id} ({$payout->staff_name} · {$payout->period_month} · ₦".number_format($payout->total_payout, 2).') as Paid');
+
+        return back()->with('status', "Marked {$payout->staff_name}'s {$payout->period_month} payout (₦".number_format($payout->total_payout, 2).") as Paid.");
     }
 
     protected function recordAudit(Request $request, string $action, string $details, ?int $targetClientId = null): void
