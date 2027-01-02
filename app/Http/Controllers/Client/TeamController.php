@@ -104,25 +104,55 @@ class TeamController extends Controller
             return $team;
         });
 
+        return redirect()->route('team.index')->with('status', $this->deliverInviteEmail($team, $inviteEmail, $tempPassword));
+    }
+
+    public function resendInvite(Request $request, TeamMember $member): RedirectResponse
+    {
+        $team = Team::query()->where('client_id', $request->user()->id)->first();
+        if (! $team || (int) $member->team_id !== (int) $team->id) {
+            abort(403);
+        }
+
+        $memberClient = $member->client;
+        if (! $memberClient || ! $memberClient->email) {
+            return back()->withErrors(['email' => 'No email address found for this team member.']);
+        }
+
+        $tempPassword = Str::random(12);
+        $memberClient->update([
+            'password' => Hash::make($tempPassword),
+        ]);
+
+        return redirect()->route('team.index')->with(
+            'status',
+            $this->deliverInviteEmail($team, $memberClient->email, $tempPassword, 'Fresh invitation & temporary password sent to')
+        );
+    }
+
+    protected function deliverInviteEmail(
+        Team $team,
+        string $email,
+        ?string $tempPassword,
+        string $successPrefix = 'Team invitation email sent to'
+    ): string {
         try {
-            Mail::to($inviteEmail)->send(
-                new TeamInviteMail($team->team_name, $inviteEmail, $tempPassword, route('login'))
+            Mail::to($email)->send(
+                new TeamInviteMail($team->team_name, $email, $tempPassword, route('login'))
             );
+
+            return "{$successPrefix} {$email}.";
         } catch (\Throwable $e) {
             Log::warning('Team invite email delivery failed', [
                 'team_id' => $team->id,
-                'email' => $inviteEmail,
+                'email' => $email,
                 'error' => $e->getMessage(),
             ]);
 
-            $fallbackNote = $tempPassword
-                ? "Team member {$inviteEmail} was added, but the email could not be sent ({$e->getMessage()}). Temporary password: {$tempPassword}"
-                : "Team member {$inviteEmail} was added, but the email could not be sent ({$e->getMessage()}). They can sign in with their existing password.";
-
-            return redirect()->route('team.index')->with('status', $fallbackNote);
+            return $tempPassword
+                ? "Team member {$email} was updated, but the email could not be sent ({$e->getMessage()}). Temporary password: {$tempPassword}"
+                : "Team member {$email} was added, but the email could not be sent ({$e->getMessage()}). They can sign in with their existing password.";
         }
-
-        return redirect()->route('team.index')->with('status', "Team invitation email sent to {$inviteEmail}.");
     }
 
     public function updateRole(Request $request, TeamMember $member): RedirectResponse

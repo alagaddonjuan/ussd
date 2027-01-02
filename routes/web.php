@@ -126,6 +126,7 @@ Route::middleware(['auth', 'active.client'])->group(function () {
     Route::post('/team/switch', [TeamController::class, 'switchWorkspace'])->name('team.switch');
     Route::middleware('workspace.can:team.manage')->group(function () {
         Route::post('/team/invite', [TeamController::class, 'invite'])->name('team.invite');
+        Route::post('/team/{member}/resend', [TeamController::class, 'resendInvite'])->name('team.resend');
         Route::patch('/team/{member}/role', [TeamController::class, 'updateRole'])->name('team.role');
         Route::delete('/team/{member}', [TeamController::class, 'remove'])->name('team.remove');
     });

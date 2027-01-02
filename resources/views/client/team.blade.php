@@ -127,14 +127,24 @@
                                 </td>
                                 <td class="px-4 py-2.5"><span class="rounded-full bg-primary/10 px-3 py-1 text-xs text-primary">{{ ucfirst($member->status) }}</span></td>
                                 <td class="px-4 py-2.5 text-end">
-                                    <form method="POST" action="{{ route('team.remove', $member) }}"
-                                        data-confirm="Remove team member {{ $member->client?->name ?? $member->client?->email }}?"
-                                        data-confirm-title="Remove Team Member"
-                                        data-confirm-label="Remove Member">
-                                        @csrf
-                                        @method('DELETE')
-                                        <button type="submit" class="btn-error py-1 px-3 text-xs">Remove</button>
-                                    </form>
+                                    <div class="inline-flex items-center justify-end gap-2">
+                                        <form method="POST" action="{{ route('team.resend', $member) }}"
+                                            data-confirm="Reset temporary password and resend login invitation email to {{ $member->client?->email }}?"
+                                            data-confirm-title="Resend Team Invitation"
+                                            data-confirm-label="Resend Email"
+                                            data-confirm-tone="primary">
+                                            @csrf
+                                            <button type="submit" class="btn-secondary py-1 px-3 text-xs">Resend Invite</button>
+                                        </form>
+                                        <form method="POST" action="{{ route('team.remove', $member) }}"
+                                            data-confirm="Remove team member {{ $member->client?->name ?? $member->client?->email }}?"
+                                            data-confirm-title="Remove Team Member"
+                                            data-confirm-label="Remove Member">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn-error py-1 px-3 text-xs">Remove</button>
+                                        </form>
+                                    </div>
                                 </td>
                             </tr>
                         @empty

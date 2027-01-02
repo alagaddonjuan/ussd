@@ -721,7 +721,26 @@ class PlatformEnhancementsTest extends TestCase
         $this->assertDatabaseHas('clients', ['email' => 'member2@q4iltd.com']);
         Mail::assertSent(TeamInviteMail::class, fn ($m) => $m->hasTo('member2@q4iltd.com'));
 
-        // 3. Even if SMTP mail delivery fails, member creation succeeds cleanly with temporary password fallback
+        // 3. Resend Invite resets temp password & sends email cleanly (with owner IDOR check)
+        $solomon = Client::query()->where('email', 'solomon.a@q4iltd.com')->firstOrFail();
+        $solomonMember = TeamMember::query()->where('client_id', $solomon->id)->firstOrFail();
+        $otherClient = Client::create([
+            'name' => 'Other User',
+            'email' => 'other-team@q4iltd.com',
+            'password' => Hash::make('Password123!'),
+            'status' => 'active',
+        ]);
+
+        $this->actingAs($otherClient)->post(route('team.resend', $solomonMember))->assertStatus(403);
+
+        $this->actingAs($owner)
+            ->post(route('team.resend', $solomonMember))
+            ->assertRedirect(route('team.index'))
+            ->assertSessionHas('status');
+
+        Mail::assertSent(TeamInviteMail::class, fn ($m) => $m->hasTo('solomon.a@q4iltd.com') && ! empty($m->temporaryPassword));
+
+        // 4. Even if SMTP mail delivery fails, member creation succeeds cleanly with temporary password fallback
         Mail::shouldReceive('to')->andThrow(new \RuntimeException('SMTP connection refused'));
 
         $this->actingAs($owner)
