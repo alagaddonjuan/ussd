@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Mail\GatewayAlertMail;
 use App\Mail\MonthlyReportMail;
+use App\Mail\TeamInviteMail;
 use App\Models\AirtimeLog;
 use App\Models\ApiKey;
 use App\Models\ApiRequestLog;
@@ -678,6 +679,62 @@ class PlatformEnhancementsTest extends TestCase
             ->assertSee('SMS Microservice')
             ->assertSee('/api/v1/airtime/vend')
             ->assertSee('429');
+    }
+
+    public function test_team_invite_handles_subsequent_invites_without_team_name_and_mail_errors(): void
+    {
+        Mail::fake();
+
+        $devRole = Role::create(['role_name' => 'Developer']);
+
+        $owner = Client::create([
+            'name' => 'Q4I Admin',
+            'email' => 'admin-invite-test@q4iltd.com',
+            'password' => Hash::make('Password123!'),
+            'status' => 'active',
+            'is_admin' => true,
+        ]);
+
+        // 1. First invite includes team_name
+        $this->actingAs($owner)
+            ->post(route('team.invite'), [
+                'team_name' => 'Q4 Product Team',
+                'name' => 'Solomon Akinlade',
+                'email' => 'solomon.a@q4iltd.com',
+                'role_id' => $devRole->id,
+            ])
+            ->assertRedirect(route('team.index'))
+            ->assertSessionHas('status');
+
+        Mail::assertSent(TeamInviteMail::class, fn ($m) => $m->hasTo('solomon.a@q4iltd.com'));
+
+        // 2. Second invite omits team_name (as the Blade form hides it once $team exists) -> must not 500
+        $this->actingAs($owner)
+            ->post(route('team.invite'), [
+                'name' => 'Second Member',
+                'email' => 'member2@q4iltd.com',
+                'role_id' => $devRole->id,
+            ])
+            ->assertRedirect(route('team.index'))
+            ->assertSessionHas('status');
+
+        $this->assertDatabaseHas('clients', ['email' => 'member2@q4iltd.com']);
+        Mail::assertSent(TeamInviteMail::class, fn ($m) => $m->hasTo('member2@q4iltd.com'));
+
+        // 3. Even if SMTP mail delivery fails, member creation succeeds cleanly with temporary password fallback
+        Mail::shouldReceive('to')->andThrow(new \RuntimeException('SMTP connection refused'));
+
+        $this->actingAs($owner)
+            ->post(route('team.invite'), [
+                'name' => 'Third Member',
+                'email' => 'member3@q4iltd.com',
+                'role_id' => $devRole->id,
+            ])
+            ->assertRedirect(route('team.index'))
+            ->assertSessionHas('status');
+
+        $this->assertDatabaseHas('clients', ['email' => 'member3@q4iltd.com']);
+        $this->assertStringContainsString('Temporary password:', (string) session('status'));
     }
 
     /**

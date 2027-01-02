@@ -12,6 +12,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
@@ -56,31 +57,32 @@ class TeamController extends Controller
         ]);
 
         $owner = $request->user();
+        $inviteEmail = strtolower(trim($data['email']));
 
-        if (strtolower($data['email']) === strtolower($owner->email)) {
+        if ($inviteEmail === strtolower((string) $owner->email)) {
             return back()->withErrors(['email' => 'You cannot invite your own account.']);
         }
 
+        $teamNameInput = trim((string) ($data['team_name'] ?? ''));
         $tempPassword = null;
 
-        $team = DB::transaction(function () use ($owner, $data, &$tempPassword): Team {
+        $team = DB::transaction(function () use ($owner, $data, $inviteEmail, $teamNameInput, &$tempPassword): Team {
             $team = Team::firstOrCreate(
                 ['client_id' => $owner->id],
-                ['team_name' => $data['team_name'] ?: "{$owner->name} Team", 'created_at' => now()]
+                ['team_name' => $teamNameInput !== '' ? $teamNameInput : "{$owner->name} Team", 'created_at' => now()]
             );
 
-            $invitedClient = Client::query()->where('email', $data['email'])->first();
+            $invitedClient = Client::query()->whereRaw('LOWER(email) = ?', [$inviteEmail])->first();
 
             if (! $invitedClient) {
                 $tempPassword = Str::random(12);
                 $invitedClient = Client::create([
-                    'name' => $data['name'],
-                    'email' => $data['email'],
+                    'name' => trim($data['name']),
+                    'email' => $inviteEmail,
                     'password' => Hash::make($tempPassword),
                     'token_balance' => 0,
                     'is_admin' => false,
                     'status' => 'active',
-                    'created_at' => now(),
                 ]);
             }
 
@@ -93,21 +95,34 @@ class TeamController extends Controller
                 TeamMember::create([
                     'team_id' => $team->id,
                     'client_id' => $invitedClient->id,
-                    'role_id' => $data['role_id'],
+                    'role_id' => (int) $data['role_id'],
                     'status' => 'active',
                     'invitation_token' => Str::random(32),
-                    'created_at' => now(),
                 ]);
             }
 
             return $team;
         });
 
-        Mail::to($data['email'])->send(
-            new TeamInviteMail($team->team_name, $data['email'], $tempPassword, route('login'))
-        );
+        try {
+            Mail::to($inviteEmail)->send(
+                new TeamInviteMail($team->team_name, $inviteEmail, $tempPassword, route('login'))
+            );
+        } catch (\Throwable $e) {
+            Log::warning('Team invite email delivery failed', [
+                'team_id' => $team->id,
+                'email' => $inviteEmail,
+                'error' => $e->getMessage(),
+            ]);
 
-        return back()->with('status', "Team invitation sent to {$data['email']}.");
+            $fallbackNote = $tempPassword
+                ? "Team member {$inviteEmail} was added, but the email could not be sent ({$e->getMessage()}). Temporary password: {$tempPassword}"
+                : "Team member {$inviteEmail} was added, but the email could not be sent ({$e->getMessage()}). They can sign in with their existing password.";
+
+            return redirect()->route('team.index')->with('status', $fallbackNote);
+        }
+
+        return redirect()->route('team.index')->with('status', "Team invitation email sent to {$inviteEmail}.");
     }
 
     public function updateRole(Request $request, TeamMember $member): RedirectResponse
